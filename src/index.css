@@ -1,0 +1,57 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+  }
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', monospace;
+  }
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(241, 245, 249, 0.9);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.6);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.8);
+}
+
+.dark ::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.6);
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.4);
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(203, 213, 225, 0.6);
+}
+
+.glow-navy {
+  box-shadow: 0 10px 25px -8px rgba(30, 58, 138, 0.18);
+}
+.glow-gold {
+  box-shadow: 0 10px 25px -8px rgba(217, 119, 6, 0.2);
+}
+.glow-emerald {
+  box-shadow: 0 10px 25px -8px rgba(16, 185, 129, 0.18);
+}
+
+.dark .glow-navy {
+  box-shadow: 0 0 25px -5px rgba(30, 58, 138, 0.4);
+}
+.dark .glow-gold {
+  box-shadow: 0 0 25px -5px rgba(234, 179, 8, 0.3);
+}
+.dark .glow-emerald {
+  box-shadow: 0 0 25px -5px rgba(16, 185, 129, 0.3);
+}

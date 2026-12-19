@@ -32,6 +32,13 @@ export async function ensureFaceModelsLoaded(): Promise<boolean> {
         try {
           await tfAny.setBackend('webgl');
           await tfAny.ready();
+          // Verify WebGL shaders actually execute cleanly on this GPU driver; fall back to CPU if not
+          if (tfAny.tensor) {
+            const probe = tfAny.tensor([1, 2, 3]);
+            const out = probe.mul(2).dataSync();
+            probe.dispose();
+            if (!out || out[0] !== 2) throw new Error('WebGL probe invalid');
+          }
         } catch {
           await tfAny.setBackend('cpu');
           await tfAny.ready();
@@ -175,10 +182,34 @@ export async function extractLiveFaceDescriptorFromVideo(video: HTMLVideoElement
   if (!ctx) return null;
   ctx.drawImage(video, 0, 0, w, h);
 
-  const det = await faceapi
-    .detectSingleFace(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.30 }))
-    .withFaceLandmarks(true)
-    .withFaceDescriptor();
+  let det: any = null;
+  try {
+    det = await faceapi
+      .detectSingleFace(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.24 }))
+      .withFaceLandmarks(true)
+      .withFaceDescriptor();
+  } catch {
+    det = null;
+  }
+
+  if (!det?.descriptor) {
+    const boostCanvas = document.createElement('canvas');
+    boostCanvas.width = w;
+    boostCanvas.height = h;
+    const bctx = boostCanvas.getContext('2d', { willReadFrequently: true });
+    if (bctx) {
+      bctx.filter = 'brightness(1.35) contrast(1.15)';
+      bctx.drawImage(video, 0, 0, w, h);
+      try {
+        det = await faceapi
+          .detectSingleFace(boostCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.18 }))
+          .withFaceLandmarks(true)
+          .withFaceDescriptor();
+      } catch {
+        det = null;
+      }
+    }
+  }
 
   if (!det?.descriptor) return null;
   return unitNormalize(det.descriptor);
@@ -258,9 +289,37 @@ export async function analyzeLiveVideoFrame(
     };
   }
 
-  const detections = await faceapi
-    .detectAllFaces(workCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.35 }))
-    .withFaceLandmarks(true);
+  let detections: Array<any> = [];
+  try {
+    if (brightness < 65) {
+      ctx.save();
+      ctx.filter = 'brightness(1.35) contrast(1.15)';
+      ctx.drawImage(video, 0, 0, w, h);
+      ctx.restore();
+    }
+    detections = await faceapi
+      .detectAllFaces(workCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.24 }))
+      .withFaceLandmarks(true);
+    if (detections.length === 0) {
+      detections = await faceapi
+        .detectAllFaces(workCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.18 }))
+        .withFaceLandmarks(true);
+    }
+  } catch {
+    // Switch cleanly to CPU backend if GPU/WebGL driver fails mid-stream
+    try {
+      const tfAny = (faceapi as any).tf;
+      if (tfAny?.getBackend?.() !== 'cpu' && tfAny?.setBackend) {
+        await tfAny.setBackend('cpu');
+        await tfAny.ready();
+        detections = await faceapi
+          .detectAllFaces(workCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.22 }))
+          .withFaceLandmarks(true);
+      }
+    } catch {
+      detections = [];
+    }
+  }
 
   if (detections.length === 0) {
     return {

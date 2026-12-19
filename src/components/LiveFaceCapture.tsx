@@ -82,10 +82,22 @@ export const LiveFaceCapture: React.FC<LiveFaceCaptureProps> = ({
   };
 
   useEffect(() => {
+    // Warm up Face Recognition AI models immediately on view load
+    void ensureFaceModelsLoaded();
     return () => {
       stopCamera();
     };
   }, []);
+
+  useEffect(() => {
+    if (cameraActive && videoRef.current && streamRef.current) {
+      const vid = videoRef.current;
+      if (vid.srcObject !== streamRef.current) {
+        vid.srcObject = streamRef.current;
+      }
+      vid.play().catch(() => {});
+    }
+  }, [cameraActive]);
 
   const resetLivenessCounters = () => {
     baselineEyeRef.current = [];
@@ -119,33 +131,57 @@ export const LiveFaceCapture: React.FC<LiveFaceCaptureProps> = ({
       return;
     }
 
+    stopCamera();
     setStatusType('info');
     setStatusMessage('Loading Neural Face Recognition AI & opening camera...');
+
+    const tryAcquireStream = async (): Promise<MediaStream> => {
+      const attempts: MediaStreamConstraints[] = [
+        { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+        { video: true, audio: false }
+      ];
+      let lastErr: any = null;
+      for (const constraints of attempts) {
+        try {
+          return await navigator.mediaDevices.getUserMedia(constraints);
+        } catch (err: any) {
+          lastErr = err;
+          if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+            throw err;
+          }
+        }
+      }
+      // Fallback: enumerate all physical video inputs (bypasses IR/Windows Hello camera conflicts)
+      if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+        const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        const videoDevices = devices.filter(d => d.kind === 'videoinput' && d.deviceId);
+        for (const dev of videoDevices) {
+          try {
+            return await navigator.mediaDevices.getUserMedia({
+              video: { deviceId: { exact: dev.deviceId } },
+              audio: false
+            });
+          } catch (err: any) {
+            lastErr = err;
+          }
+        }
+      }
+      throw lastErr || new Error('No accessible camera stream');
+    };
 
     try {
       const [modelsOk, stream] = await Promise.all([
         ensureFaceModelsLoaded(),
-        navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-          audio: false
-        })
+        tryAcquireStream()
       ]);
       if (!modelsOk) {
         setStatusType('warning');
-        setStatusMessage('Face Recognition AI models took too long to initialize. Retrying in background...');
+        setStatusMessage('Face Recognition AI models are loading; retrying automatically...');
       } else {
         setStatusMessage('');
       }
       streamRef.current = stream;
       setCameraActive(true);
-
-      // Attach stream on next tick once video element is rendered
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-      }, 60);
 
       intervalRef.current = window.setInterval(async () => {
         if (!videoRef.current || !canvasRef.current || analyzingFrameRef.current) return;
@@ -235,10 +271,16 @@ export const LiveFaceCapture: React.FC<LiveFaceCaptureProps> = ({
         }
       }, 125);
     } catch (err: any) {
-      const msg =
-        err?.name === 'NotAllowedError'
-          ? 'Camera permission was denied. Grant browser camera permission or request accessible Manual Verification below.'
-          : 'No working camera was detected on this device. You can use the accessible Manual Verification route below.';
+      setStatusMessage('');
+      const name = String(err?.name || '');
+      let msg = 'No working camera was detected on this device. Check Windows Privacy Camera permissions or use Manual Verification below.';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        msg = 'Camera permission was denied. Click the camera/lock icon in your browser address bar to allow camera access, then retry (or request Manual Verification below).';
+      } else if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+        msg = 'Your webcam is currently busy or locked by another browser tab or application (such as Zoom, Camera app, or another tab). Close other camera uses and click Retry, or request Manual Verification below.';
+      } else if (name === 'SecurityError' || !window.isSecureContext) {
+        msg = 'Camera access requires HTTPS or http://localhost. Open http://localhost:3000 or an HTTPS deployment URL to enable live camera.';
+      }
       setCameraError(msg);
       setShowManualFallback(true);
     }
@@ -489,6 +531,7 @@ export const LiveFaceCapture: React.FC<LiveFaceCaptureProps> = ({
           <>
             <video
               ref={videoRef}
+              autoPlay
               playsInline
               muted
               className="w-full max-h-[320px] object-cover transform -scale-x-100"

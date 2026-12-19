@@ -19,7 +19,6 @@ import {
   RotateCcw,
   Smartphone,
   Camera,
-  KeyRound,
   Download,
   QrCode,
   Mail,
@@ -50,7 +49,6 @@ interface EligibilityResult {
   withinWindow: boolean;
   alreadyVoted: boolean;
   verificationOk: boolean;
-  mobileVerified: boolean;
   emailVerified: boolean;
   faceEnrolled: boolean;
   facePassedRecently: boolean;
@@ -85,28 +83,13 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
   const [faceVerified, setFaceVerified] = useState<boolean>(false);
   const [faceSimilarityScore, setFaceSimilarityScore] = useState<number | null>(null);
 
-  // Voting-Time Backend System OTP (SMS and/or Email)
-  const [otpChannel, setOtpChannel] = useState<'sms' | 'email' | 'both'>('sms');
-  const [otpChallengeId, setOtpChallengeId] = useState<string | null>(null);
-  const [otpInput, setOtpInput] = useState('');
-  const [otpMaskedDest, setOtpMaskedDest] = useState('');
-  const [otpExpiresAt, setOtpExpiresAt] = useState<number | null>(null);
-  const [otpSecondsRemaining, setOtpSecondsRemaining] = useState<number>(0);
-  const [otpStatusMsg, setOtpStatusMsg] = useState<string | null>(null);
-  const [otpErrorMsg, setOtpErrorMsg] = useState<string | null>(null);
-  const [otpSending, setOtpSending] = useState(false);
-  const [otpVerifying, setOtpVerifying] = useState(false);
-  const [otpCooldown, setOtpCooldown] = useState(0);
-  const [votingAuthToken, setVotingAuthToken] = useState<string | null>(null);
-
   // Explicit Academic Demo Sandbox toggle (STRICTLY scoped to demo accounts on demo elections)
   const [demoSandboxEnabled, setDemoSandboxEnabled] = useState(false);
 
-  // Confirmed Receipt + QR + Delivery Status
+  // Confirmed Receipt + QR + Email Delivery Status
   const [voteReceipt, setVoteReceipt] = useState<VotingReceiptRecord | null>(null);
   const [receiptQrDataUrl, setReceiptQrDataUrl] = useState<string>('');
   const [deliverySummary, setDeliverySummary] = useState<{
-    sms?: { delivered: boolean; status: string; failureMessage?: string };
     email?: { delivered: boolean; status: string; failureMessage?: string };
   } | null>(null);
   const [emailingReceipt, setEmailingReceipt] = useState(false);
@@ -139,60 +122,10 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
     setFaceVerified(false);
     setFaceSimilarityScore(null);
     setFaceVerificationId(null);
-    setOtpChallengeId(null);
-    setOtpInput('');
-    setOtpMaskedDest('');
-    setOtpExpiresAt(null);
-    setOtpSecondsRemaining(0);
-    setOtpStatusMsg(null);
-    setOtpErrorMsg(null);
-    setVotingAuthToken(null);
     setDemoSandboxEnabled(false);
     setErrorMessage('');
-    if (currentUser?.emailVerified && !currentUser?.mobileVerified) {
-      setOtpChannel('email');
-    } else if (currentUser?.mobileVerified && currentUser?.emailVerified && providerStatus.email.configured && providerStatus.sms.configured) {
-      setOtpChannel('both');
-    } else if (currentUser?.emailVerified && providerStatus.email.configured && !providerStatus.sms.configured) {
-      setOtpChannel('email');
-    } else {
-      setOtpChannel('sms');
-    }
     fetchEligibility();
-  }, [fetchEligibility, currentUser?.mobileVerified, currentUser?.emailVerified, providerStatus.email.configured, providerStatus.sms.configured]);
-
-  // Resend cooldown & expiry timers
-  useEffect(() => {
-    if (otpCooldown <= 0) return;
-    const timer = setInterval(() => {
-      setOtpCooldown(prev => (prev > 1 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [otpCooldown]);
-
-  useEffect(() => {
-    if (!otpExpiresAt) {
-      setOtpSecondsRemaining(0);
-      return;
-    }
-    const tick = () => {
-      const rem = Math.max(0, Math.floor((otpExpiresAt - Date.now()) / 1000));
-      setOtpSecondsRemaining(rem);
-    };
-    tick();
-    const timer = setInterval(tick, 1000);
-    return () => clearInterval(timer);
-  }, [otpExpiresAt]);
-
-  const maskMobileLocal = (m?: string) => {
-    const d = String(m || '').replace(/\D/g, '');
-    return d.length >= 4 ? `******${d.slice(-4)}` : '******';
-  };
-  const maskEmailLocal = (e?: string) => {
-    const [loc, dom] = String(e || '').split('@');
-    if (!dom) return '*****';
-    return `${loc.slice(0, 2)}*****@${dom}`;
-  };
+  }, [fetchEligibility]);
 
   const hasVotedInThisElection =
     Boolean(eligibility?.alreadyVoted) ||
@@ -203,72 +136,9 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
     currentUser?.isDemoAccount && currentElection?.isDemo && serverEligible && !hasVotedInThisElection
   );
 
-  // Ballot selection unlocks once server eligibility passes AND either (Face + Voting OTP verified) OR explicit Demo Sandbox opted in
-  const securityGatesCleared = Boolean(votingAuthToken) || (canUseDemoSandbox && demoSandboxEnabled);
+  // Ballot selection unlocks once server eligibility passes AND either Live Two-Blink Face Verification passes OR explicit Demo Sandbox is opted in
+  const securityGatesCleared = faceVerified || (canUseDemoSandbox && demoSandboxEnabled);
   const canInteractWithBallot = serverEligible && !hasVotedInThisElection && securityGatesCleared;
-
-  const handleSendVotingOtp = async (overrideChannel?: 'sms' | 'email' | 'both', overrideFaceId?: string | null) => {
-    const activeChannel = overrideChannel || otpChannel;
-    setOtpSending(true);
-    setOtpErrorMsg(null);
-    setOtpStatusMsg(null);
-    try {
-      const { ok, data } = await apiRequest<any>('/api/voting/otp/send', {
-        method: 'POST',
-        body: {
-          electionId: selectedElectionId,
-          faceVerificationId: overrideFaceId !== undefined ? overrideFaceId : faceVerificationId,
-          channel: activeChannel
-        }
-      });
-
-      if (ok && data?.success) {
-        setOtpChallengeId(data.challengeId);
-        setOtpMaskedDest(data.destinationMasked || '');
-        setOtpExpiresAt(data.expiresAt || Date.now() + 5 * 60 * 1000);
-        setOtpStatusMsg(data.message);
-        setOtpCooldown(data.cooldownSeconds || 30);
-      } else {
-        if (data?.destinationMasked) setOtpMaskedDest(data.destinationMasked);
-        setOtpErrorMsg(data?.message || 'Unable to deliver voting OTP via server SMS/Email provider.');
-      }
-    } catch {
-      setOtpErrorMsg('Network error while requesting system OTP.');
-    } finally {
-      setOtpSending(false);
-    }
-  };
-
-  const handleVerifyVotingOtp = async () => {
-    if (!otpChallengeId || otpInput.trim().length < 6) {
-      setOtpErrorMsg('Enter the 6-digit voting OTP received on your verified mobile number.');
-      return;
-    }
-
-    setOtpVerifying(true);
-    setOtpErrorMsg(null);
-    try {
-      const { ok, data } = await apiRequest<any>('/api/voting/otp/verify', {
-        method: 'POST',
-        body: {
-          electionId: selectedElectionId,
-          challengeId: otpChallengeId,
-          otp: otpInput.trim()
-        }
-      });
-
-      if (ok && data?.success && data.votingAuthorizationToken) {
-        setVotingAuthToken(data.votingAuthorizationToken);
-        setOtpStatusMsg(data.message || 'Voting OTP verified! Confidential ballot unlocked.');
-      } else {
-        setOtpErrorMsg(data?.message || 'Incorrect or expired voting OTP.');
-      }
-    } catch {
-      setOtpErrorMsg('Network error verifying OTP.');
-    } finally {
-      setOtpVerifying(false);
-    }
-  };
 
   const maxSelections = Math.max(1, currentElection?.maxSelections || 1);
   const approvedCandidates = (currentElection?.candidates || []).filter(
@@ -304,7 +174,7 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
       return;
     }
     if (!securityGatesCleared) {
-      setErrorMessage('Complete Live Face Verification and Voting-Time Mobile OTP before casting your ballot.');
+      setErrorMessage('Complete Live Two-Blink Face Verification before casting your ballot.');
       return;
     }
     if (selectedCandidateIds.length === 0) {
@@ -334,7 +204,7 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
           electionId: selectedElectionId,
           candidateId: selectedCandidateIds[0],
           candidateIds: selectedCandidateIds,
-          votingAuthorizationToken: votingAuthToken || undefined,
+          faceVerificationId: faceVerificationId || undefined,
           demoSandboxMode: canUseDemoSandbox && demoSandboxEnabled
         }
       });
@@ -397,17 +267,16 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
           Secure Remote Voting Booth
         </h1>
         <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-xl mx-auto">
-          Guided multi-factor voting: Constituency & Eligibility Check → Live Face & Blink Liveness → Fresh Voting Mobile OTP → Anonymous Blockchain Ballot.
+          Guided voting flow: Constituency & Eligibility Check → Two-Blink Liveness & Face Match → Anonymous Blockchain Ballot & Receipt.
         </p>
       </div>
 
       {/* Step Indicator Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
         {[
           { step: 1, label: 'Constituency & Roll', done: serverEligible && !hasVotedInThisElection },
-          { step: 2, label: 'Face & Blink Liveness', done: faceVerified || (canUseDemoSandbox && demoSandboxEnabled) },
-          { step: 3, label: 'Fresh Voting OTP', done: Boolean(votingAuthToken) || (canUseDemoSandbox && demoSandboxEnabled) },
-          { step: 4, label: 'Anonymous Ballot', done: Boolean(voteReceipt) }
+          { step: 2, label: 'Two-Blink Face Match', done: faceVerified || (canUseDemoSandbox && demoSandboxEnabled) },
+          { step: 3, label: 'Anonymous Ballot & Receipt', done: Boolean(voteReceipt) }
         ].map(s => (
           <div
             key={s.step}
@@ -605,9 +474,7 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
                     Academic Testnet Demo Sandbox Mode (Demo Persona + Demo Election Only)
                   </p>
                   <p className="text-[11px] text-indigo-800 dark:text-indigo-300">
-                    {providerStatus.sms.configured
-                      ? 'Live Twilio SMS is configured — you can test the full real Face + SMS OTP pipeline below, or toggle Demo Sandbox for quick evaluator testing.'
-                      : 'Twilio SMS credentials are not configured in .env yet. You can still test live webcam Face + Blink Liveness below, or enable Demo Sandbox to test atomic blockchain voting & PDF receipts immediately without real SMS.'}
+                    Test live webcam Two-Blink Liveness &amp; Face Matching below, or enable Demo Sandbox to test atomic blockchain voting &amp; PDF receipts without a camera on this demo persona.
                   </p>
                 </div>
               </div>
@@ -652,7 +519,6 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
                       setFaceVerified(true);
                       setFaceSimilarityScore(typeof res.similarityScore === 'number' ? res.similarityScore : null);
                       setFaceVerificationId(res.verificationId || null);
-                      void handleSendVotingOtp(otpChannel, res.verificationId || null);
                     }}
                     onManualReviewRequested={async () => {
                       await ElectraChainStore.hydrateFromServer();
@@ -680,152 +546,15 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
                         </p>
                       )}
                       <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                        Proceed to Security Gate 2 to receive and verify your system-generated Voting OTP.
+                        Two-blink liveness &amp; live face match verified. Select your candidate below to cast your encrypted ballot.
                       </p>
                     </div>
                   </div>
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold">
+                    ✓ Ballot Unlocked
+                  </span>
                 </div>
               )}
-
-              {/* Security Gate 2: Backend-Dispatched Mobile / Email Voting OTP */}
-              <div className={`bg-white dark:bg-slate-900 border rounded-2xl p-5 space-y-4 shadow-sm ${
-                faceVerified
-                  ? 'border-blue-300 dark:border-blue-500/40'
-                  : 'border-slate-200 dark:border-slate-800 opacity-60 pointer-events-none'
-              }`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <KeyRound className="w-5 h-5 text-blue-700 dark:text-blue-400" />
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                        Security Gate 2: Automatic System Voting OTP (Mobile SMS &amp;/or Email)
-                      </h3>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Automatically generated &amp; sent by ElectraChain Voting System server (never laptop owner client). 5-min expiry, max 5 attempts.
-                      </p>
-                    </div>
-                  </div>
-
-                  {votingAuthToken ? (
-                    <span className="px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold">
-                      ✓ Ballot Unlocked
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={otpSending || otpCooldown > 0 || !faceVerified}
-                      onClick={() => handleSendVotingOtp()}
-                      className="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white font-semibold text-xs"
-                    >
-                      {otpSending
-                        ? 'Sending System OTP...'
-                        : otpCooldown > 0
-                          ? `Resend in ${otpCooldown}s`
-                          : otpChallengeId
-                            ? 'Resend System OTP'
-                            : 'Send System OTP'}
-                    </button>
-                  )}
-                </div>
-
-                {/* Channel Selection (Mobile SMS, Registered Email, or Both) */}
-                {!votingAuthToken && (
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <span className="font-semibold text-slate-600 dark:text-slate-400">Delivery Method:</span>
-                    {[
-                      {
-                        id: 'sms' as const,
-                        label: `Mobile SMS (${maskMobileLocal(currentUser?.mobile)})`,
-                        verified: Boolean(currentUser?.mobileVerified)
-                      },
-                      {
-                        id: 'email' as const,
-                        label: `Registered Email (${maskEmailLocal(currentUser?.email)})`,
-                        verified: Boolean(currentUser?.emailVerified)
-                      },
-                      {
-                        id: 'both' as const,
-                        label: 'Both SMS & Email',
-                        verified: Boolean(currentUser?.mobileVerified || currentUser?.emailVerified)
-                      }
-                    ].map(opt => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        disabled={!opt.verified}
-                        onClick={() => setOtpChannel(opt.id)}
-                        className={`px-3 py-1.5 rounded-lg border font-semibold transition-colors ${
-                          otpChannel === opt.id
-                            ? 'bg-blue-700 border-blue-700 text-white'
-                            : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                        } disabled:opacity-45 disabled:cursor-not-allowed`}
-                      >
-                        {opt.label}{!opt.verified ? ' (Unverified)' : ''}
-                      </button>
-                    ))}
-                    {otpSecondsRemaining > 0 && otpChallengeId && (
-                      <span className="ml-auto font-mono text-[11px] text-blue-700 dark:text-blue-400 font-semibold">
-                        Expires in {Math.floor(otpSecondsRemaining / 60)}:{String(otpSecondsRemaining % 60).padStart(2, '0')}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {otpStatusMsg && (
-                  <p className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 p-3 rounded-xl border border-emerald-200 dark:border-emerald-500/30">
-                    {otpStatusMsg} {otpMaskedDest && `(${otpMaskedDest})`}
-                  </p>
-                )}
-
-                {otpErrorMsg && (
-                  <div className="text-xs text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 p-3 rounded-xl border border-rose-200 dark:border-rose-500/30 space-y-2">
-                    <p className="font-semibold">{otpErrorMsg}</p>
-                    {(!providerStatus.sms.configured || !providerStatus.email.configured) && (
-                      <p className="text-[11px] text-rose-700 dark:text-rose-400">
-                        Server configuration note: Set TWILIO_ACCOUNT_SID/AUTH_TOKEN/FROM_NUMBER for SMS OTP or SMTP_HOST/USER/PASS/FROM for Email OTP in .env. System never uses the laptop owner&apos;s personal email/SMS client or hardcoded codes.
-                      </p>
-                    )}
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={otpSending || otpCooldown > 0}
-                        onClick={() => handleSendVotingOtp()}
-                        className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 disabled:opacity-50 text-white font-semibold text-[11px]"
-                      >
-                        {otpCooldown > 0 ? `Retry in ${otpCooldown}s` : 'Retry System OTP Delivery'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCurrentTab('about')}
-                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-500/40 text-rose-800 dark:text-rose-200 font-semibold text-[11px]"
-                      >
-                        Provider Setup / Help
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {otpChallengeId && !votingAuthToken && (
-                  <div className="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="text"
-                      maxLength={6}
-                      placeholder="Enter 6-digit SMS OTP"
-                      value={otpInput}
-                      onChange={e => setOtpInput(e.target.value.replace(/\D/g, ''))}
-                      className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-4 py-2.5 text-sm font-mono tracking-widest text-slate-900 dark:text-white focus:outline-none focus:border-blue-600"
-                    />
-                    <button
-                      type="button"
-                      disabled={otpVerifying || otpInput.length !== 6}
-                      onClick={handleVerifyVotingOtp}
-                      className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs"
-                    >
-                      {otpVerifying ? 'Verifying...' : 'Verify OTP & Unlock Ballot'}
-                    </button>
-                  </div>
-                )}
-              </div>
             </div>
           )}
         </div>
@@ -1179,19 +908,11 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
             </div>
           </div>
 
-          {/* Honest SMS & Email Delivery Status */}
+          {/* Honest Email Receipt Delivery Status */}
           {deliverySummary && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="text-xs">
               <div className="p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                <span className="font-bold text-slate-800 dark:text-slate-200 block">SMS Confirmation Status:</span>
-                <span className={deliverySummary.sms?.delivered ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}>
-                  {deliverySummary.sms?.delivered
-                    ? 'Sent via Twilio SMS'
-                    : deliverySummary.sms?.failureMessage || 'SMS provider not configured'}
-                </span>
-              </div>
-              <div className="p-3 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                <span className="font-bold text-slate-800 dark:text-slate-200 block">Email Confirmation Status:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200 block">Email Receipt Confirmation Status:</span>
                 <span className={deliverySummary.email?.delivered ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}>
                   {deliverySummary.email?.delivered
                     ? `Sent via ${providerStatus.email.provider || 'System Email'}`

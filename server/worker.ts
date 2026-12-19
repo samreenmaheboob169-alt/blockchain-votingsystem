@@ -1,9 +1,8 @@
 import { db, getAppConfigJson, purgeExpiredRetentionData } from './db.ts';
-import { sendRealEmail, sendRealSms } from './providers.ts';
+import { sendRealEmail } from './providers.ts';
 
 export interface NotificationConfig {
   reminderDaysBefore: number[];
-  smsFooter: string;
   emailSignature: string;
   autoRetryEnabled: boolean;
   maxRetries: number;
@@ -11,7 +10,6 @@ export interface NotificationConfig {
 
 const DEFAULT_NOTIF_CONFIG: NotificationConfig = {
   reminderDaysBefore: [7, 1],
-  smsFooter: 'ElectraChain Secure Voting',
   emailSignature: 'ElectraChain Election Verification Authority',
   autoRetryEnabled: true,
   maxRetries: 3
@@ -55,18 +53,7 @@ export async function processNotificationQueueOnce(): Promise<{
 
       try {
         const payload = JSON.parse(row.retry_payload_json);
-        if (row.channel === 'sms' && payload.toMobile && payload.body) {
-          await sendRealSms({
-            existingNotificationId: row.id,
-            voterId: row.voter_id,
-            toMobile: payload.toMobile,
-            body: payload.body,
-            triggerType: row.trigger_type,
-            safeSummary: payload.safeSummary || row.summary,
-            allowRetry: true
-          });
-          retried++;
-        } else if (row.channel === 'email' && payload.toEmail && payload.subject && payload.text) {
+        if (row.channel === 'email' && payload.toEmail && payload.subject && payload.text) {
           await sendRealEmail({
             existingNotificationId: row.id,
             voterId: row.voter_id,
@@ -122,23 +109,6 @@ export async function processNotificationQueueOnce(): Promise<{
 
         const voted: string[] = JSON.parse(voter.has_voted_elections_json || '[]');
         if (voted.includes(elec.id)) continue;
-
-        if (voter.mobile_verified && voter.sms_notifications_enabled) {
-          const dedupeKey = `reminder:${elec.id}:${voter.id}:${daysBefore}d:sms`;
-          const exists = db.prepare('SELECT 1 FROM notifications WHERE dedupe_key = ?').get(dedupeKey);
-          if (!exists) {
-            await sendRealSms({
-              voterId: voter.id,
-              toMobile: voter.mobile,
-              body: `${cfg.smsFooter}: Reminder — "${elec.title}" (${elec.constituency}) starts on ${new Date(elec.start_date).toLocaleString()} (${elec.timezone}).`,
-              triggerType: 'election_reminder',
-              safeSummary: `${daysBefore}-day election reminder SMS for ${elec.id}`,
-              allowRetry: true,
-              dedupeKey
-            });
-            remindersSent++;
-          }
-        }
 
         if (voter.email_verified && voter.email_notifications_enabled) {
           const dedupeKey = `reminder:${elec.id}:${voter.id}:${daysBefore}d:email`;

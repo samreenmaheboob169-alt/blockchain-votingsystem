@@ -91,6 +91,26 @@ function makePngBuffer(sizeBytes = 4096): Buffer {
   return buf;
 }
 
+async function issueVerifiedEmailToken(email: string): Promise<string> {
+  const cleanEmail = email.trim().toLowerCase();
+  const challengeId = `reg-test-${crypto.randomUUID()}`;
+  const otp = '482910';
+  dbMod.db.prepare(`
+    INSERT INTO registration_email_otps (
+      challenge_id, email, otp_hash, expires_at, attempts, max_attempts, delivery_status, created_at
+    ) VALUES (?, ?, ?, ?, 0, 5, 'sent', ?)
+  `).run(challengeId, cleanEmail, secMod.hashOtp(challengeId, otp), Date.now() + 300_000, Date.now() - 40_000);
+
+  const ver = await reqJson('/api/auth/register/email-otp/verify', {
+    method: 'POST',
+    body: { challengeId, email: cleanEmail, otp }
+  });
+  assert.equal(ver.status, 200);
+  assert.equal(ver.data.message, 'Email Verified Successfully!');
+  assert.ok(ver.data.emailVerificationToken);
+  return ver.data.emailVerificationToken;
+}
+
 before(async () => {
   const [{ createExpressApp }, dbImport, secImport, workerImport] = await Promise.all([
     import('../server.ts'),
@@ -139,7 +159,7 @@ test('AC-23/24 Health, bootstrap, security headers, demo personas & provider sta
   assert.ok(Array.isArray(boot.data.elections) && boot.data.elections.length >= 2);
   assert.ok(Array.isArray(boot.data.blocks) && boot.data.blocks.length >= 2);
   assert.equal(boot.data.integrity.isValid, true);
-  assert.equal(boot.data.providerStatus.sms.configured, false);
+  assert.equal((boot.data.providerStatus as any).sms, undefined);
   assert.equal(boot.data.providerStatus.email.configured, false);
   assert.equal(boot.data.providerStatus.officialElectionFeed.configured, false);
   assert.equal(boot.data.providerStatus.officialVoterVerify.configured, false);
@@ -172,7 +192,8 @@ test('AC-01/02/03 Registration validates format, preserves gender, handles non-I
   });
   assert.equal(badId.status, 400);
 
-  const adultReg = await reqJson('/api/auth/register', {
+  // Registration must be blocked (403) without verified pre-registration Email OTP token
+  const noOtpReg = await reqJson('/api/auth/register', {
     method: 'POST',
     body: {
       fullName: 'Ananya Deshmukh',
@@ -186,18 +207,40 @@ test('AC-01/02/03 Registration validates format, preserves gender, handles non-I
       email: 'ananya.deshmukh@example.org',
       password: 'Password123!',
       consentGiven: true,
-      smsNotificationsEnabled: true,
+      emailNotificationsEnabled: true
+    }
+  });
+  assert.equal(noOtpReg.status, 403);
+
+  const ananyaEmailTok = await issueVerifiedEmailToken('ananya.deshmukh@example.org');
+  const adultReg = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Ananya Deshmukh',
+      dob: '1995-07-18',
+      gender: 'Female',
+      epicNumber: 'MHN4829102',
+      state: 'Maharashtra',
+      district: 'Mumbai South Central',
+      constituencyId: 'const-42',
+      mobile: '+919820112233',
+      email: 'ananya.deshmukh@example.org',
+      emailVerificationToken: ananyaEmailTok,
+      password: 'Password123!',
+      consentGiven: true,
       emailNotificationsEnabled: true
     }
   });
   assert.equal(adultReg.status, 201);
   assert.equal(adultReg.data.voter.epicNumber, 'MHN4829102');
+  assert.equal(adultReg.data.voter.emailVerified, true);
   assert.equal(adultReg.data.voter.gender, 'Female');
   assert.equal(adultReg.data.voter.verificationStatus, 'pending');
   assert.equal(adultReg.data.voter.isRegisteredForElection, false);
   assert.equal(adultReg.data.voter.constituencyVerified, false);
   assert.ok(adultReg.data.token);
 
+  const dupEmailTok = await issueVerifiedEmailToken('other@example.org');
   const dup = await reqJson('/api/auth/register', {
     method: 'POST',
     body: {
@@ -208,12 +251,14 @@ test('AC-01/02/03 Registration validates format, preserves gender, handles non-I
       constituencyId: 'const-42',
       mobile: '9820119999',
       email: 'other@example.org',
+      emailVerificationToken: dupEmailTok,
       password: 'Password123!',
       consentGiven: true
     }
   });
   assert.equal(dup.status, 409);
 
+  const minorEmailTok = await issueVerifiedEmailToken('minor.rohan@example.org');
   const recentYear = new Date().getUTCFullYear() - 16;
   const minorReg = await reqJson('/api/auth/register', {
     method: 'POST',
@@ -225,6 +270,7 @@ test('AC-01/02/03 Registration validates format, preserves gender, handles non-I
       constituencyId: 'const-42',
       mobile: '+919811112222',
       email: 'minor.rohan@example.org',
+      emailVerificationToken: minorEmailTok,
       password: 'Password123!',
       consentGiven: true
     }
@@ -293,14 +339,24 @@ test('AC-08 Contact OTP provider honesty, email verification link, and notificat
   const voterToken = login.data.token;
   const voterId = login.data.user.id;
 
-  const smsFail = await reqJson('/api/auth/contact/send-otp', {
+  // Mobile SMS OTP is permanently disabled on server (400)
+  const smsDisabled = await reqJson('/api/auth/contact/send-otp', {
     method: 'POST',
     token: voterToken,
     body: { channel: 'mobile' }
   });
-  assert.equal(smsFail.status, 503);
-  assert.equal(smsFail.data.providerConfigured, false);
+  assert.equal(smsDisabled.status, 400);
 
+  // Unconfigured email provider honestly returns 503 for pre-registration email OTP send
+  const emailSendUnconfigured = await reqJson('/api/auth/register/email-otp/send', {
+    method: 'POST',
+    body: { email: 'fresh.citizen@example.org' }
+  });
+  assert.equal(emailSendUnconfigured.status, 503);
+  assert.equal(emailSendUnconfigured.data.providerConfigured, false);
+  assert.equal(emailSendUnconfigured.data.destinationMasked, 'fr*****@example.org');
+
+  // Verify email link still works safely & rejects replay
   const emailVerifyToken = `vt-${crypto.randomBytes(12).toString('hex')}`;
   const challengeId = `otp-link-${crypto.randomUUID()}`;
   dbMod.db.prepare(`
@@ -328,16 +384,15 @@ test('AC-08 Contact OTP provider honesty, email verification link, and notificat
   const pref = await reqJson('/api/voter/me/preferences', {
     method: 'PATCH',
     token: voterToken,
-    body: { smsNotificationsEnabled: false, emailNotificationsEnabled: true }
+    body: { emailNotificationsEnabled: false }
   });
   assert.equal(pref.status, 200);
-  assert.equal(pref.data.voter.smsNotificationsEnabled, false);
-  assert.equal(pref.data.voter.emailNotificationsEnabled, true);
+  assert.equal(pref.data.voter.emailNotificationsEnabled, false);
 
   await reqJson('/api/voter/me/preferences', {
     method: 'PATCH',
     token: voterToken,
-    body: { smsNotificationsEnabled: true, emailNotificationsEnabled: true }
+    body: { emailNotificationsEnabled: true }
   });
 });
 
@@ -530,7 +585,7 @@ test('AC-09/10/11 Biometric enrollment liveness, ID cross-check, verify spoof bl
   assert.equal(delBio.data.voter.faceEnrolled, false);
 });
 
-test('AC-13/14/15/16/17 Voting OTP validation, 5-attempt lockout (423), multi-select, secrecy, concurrent double-vote 409 & receipt email', async () => {
+test('AC-13/14/15/16/17 Face-verified direct voting (no Voting OTP gate), single-use face consumption, multi-select, secrecy, concurrent double-vote 409 & receipt', async () => {
   const adminSwitch = await reqJson('/api/auth/demo-switch', { method: 'POST', body: { voterId: 'admin-1' } });
   const adminToken = adminSwitch.data.token;
 
@@ -572,8 +627,23 @@ test('AC-13/14/15/16/17 Voting OTP validation, 5-attempt lockout (423), multi-se
   const candB = elec.candidates[1].id;
   const candPending = elec.candidates[2].id;
 
-  dbMod.db.prepare('UPDATE voters SET mobile_verified = 1, mobile_verified_at = ? WHERE id = ?').run(new Date().toISOString(), voterId);
+  // Casting vote BEFORE live face verification must be rejected (403)
+  const noFaceCast = await reqJson('/api/voting/cast', {
+    method: 'POST',
+    token: voterToken,
+    body: { electionId: elec.id, candidateIds: [candA] }
+  });
+  assert.equal(noFaceCast.status, 403);
 
+  // Legacy voting OTP endpoints must be removed (404)
+  const removedVotingOtp = await reqJson('/api/voting/otp/send', {
+    method: 'POST',
+    token: voterToken,
+    body: { electionId: elec.id }
+  });
+  assert.equal(removedVotingOtp.status, 404);
+
+  // Live 2-blink face verification directly authorizes ballot casting without SMS OTP
   const faceRes = await reqJson('/api/biometric/verify', {
     method: 'POST',
     token: voterToken,
@@ -586,72 +656,9 @@ test('AC-13/14/15/16/17 Voting OTP validation, 5-attempt lockout (423), multi-se
       consentGiven: true
     }
   });
+  assert.equal(faceRes.status, 200);
   assert.equal(faceRes.data.outcome, 'passed');
-
-  const otpSendFail = await reqJson('/api/voting/otp/send', {
-    method: 'POST',
-    token: voterToken,
-    body: { electionId: elec.id, faceVerificationId: faceRes.data.verificationId }
-  });
-  assert.equal(otpSendFail.status, 503);
-
-  const badChallengeId = `votp-lock-${crypto.randomUUID()}`;
-  dbMod.db.prepare(`
-    INSERT INTO otp_challenges (
-      challenge_id, voter_id, election_id, session_token, purpose, channel,
-      otp_hash, expires_at, attempts, max_attempts, delivery_status, created_at
-    ) VALUES (?, ?, ?, ?, 'voting_otp', 'sms', ?, ?, 0, 5, 'sent', ?)
-  `).run(badChallengeId, voterId, elec.id, voterToken, secMod.hashOtp(badChallengeId, '777888'), Date.now() + 300_000, Date.now());
-
-  for (let i = 0; i < 4; i++) {
-    const badAttempt = await reqJson('/api/voting/otp/verify', {
-      method: 'POST',
-      token: voterToken,
-      body: { challengeId: badChallengeId, electionId: elec.id, otp: '000000' }
-    });
-    assert.equal(badAttempt.status, 400);
-  }
-  const fifthStrike = await reqJson('/api/voting/otp/verify', {
-    method: 'POST',
-    token: voterToken,
-    body: { challengeId: badChallengeId, electionId: elec.id, otp: '000000' }
-  });
-  assert.equal(fifthStrike.status, 423);
-
-  dbMod.db.prepare('UPDATE voters SET voting_otp_failed_attempts = 0, voting_otp_locked_until = NULL WHERE id = ?').run(voterId);
-  const validChallengeId = `votp-ok-${crypto.randomUUID()}`;
-  dbMod.db.prepare(`
-    INSERT INTO otp_challenges (
-      challenge_id, voter_id, election_id, session_token, purpose, channel,
-      otp_hash, expires_at, attempts, max_attempts, delivery_status, created_at
-    ) VALUES (?, ?, ?, ?, 'voting_otp', 'sms', ?, ?, 0, 5, 'sent', ?)
-  `).run(validChallengeId, voterId, elec.id, voterToken, secMod.hashOtp(validChallengeId, '482910'), Date.now() + 300_000, Date.now());
-
-  const secondSession = await reqJson('/api/auth/login', {
-    method: 'POST',
-    body: { identifier: 'MHN4829102', password: 'Password123!' }
-  });
-  const wrongSessionVerify = await reqJson('/api/voting/otp/verify', {
-    method: 'POST',
-    token: secondSession.data.token,
-    body: { challengeId: validChallengeId, electionId: elec.id, otp: '482910' }
-  });
-  assert.equal(wrongSessionVerify.status, 403);
-
-  const otpOk = await reqJson('/api/voting/otp/verify', {
-    method: 'POST',
-    token: voterToken,
-    body: { challengeId: validChallengeId, electionId: elec.id, otp: '482910' }
-  });
-  assert.equal(otpOk.status, 200);
-  assert.ok(otpOk.data.votingAuthorizationToken);
-
-  const otpReplay = await reqJson('/api/voting/otp/verify', {
-    method: 'POST',
-    token: voterToken,
-    body: { challengeId: validChallengeId, electionId: elec.id, otp: '482910' }
-  });
-  assert.equal(otpReplay.status, 400);
+  assert.ok(faceRes.data.verificationId);
 
   const pendingCandVote = await reqJson('/api/voting/cast', {
     method: 'POST',
@@ -659,7 +666,7 @@ test('AC-13/14/15/16/17 Voting OTP validation, 5-attempt lockout (423), multi-se
     body: {
       electionId: elec.id,
       candidateIds: [candPending],
-      votingAuthorizationToken: otpOk.data.votingAuthorizationToken
+      faceVerificationId: faceRes.data.verificationId
     }
   });
   assert.equal(pendingCandVote.status, 400);
@@ -691,7 +698,7 @@ test('AC-13/14/15/16/17 Voting OTP validation, 5-attempt lockout (423), multi-se
     body: {
       electionId: elec.id,
       candidateIds: [candA, candB],
-      votingAuthorizationToken: otpOk.data.votingAuthorizationToken
+      faceVerificationId: faceRes.data.verificationId
     }
   });
   assert.equal(castOk.status, 201);
@@ -929,6 +936,7 @@ test('Master-1/2/3 Voter ID (>5MB/non-ID reject), 11+3 Eligibility & Ballari iso
   const adminToken = adminSwitch.data.token;
 
   // 1. Register citizen in Ballari Parliamentary (Karnataka)
+  const ballariEmailTok = await issueVerifiedEmailToken('siddharth.rao@example.org');
   const ballariReg = await reqJson('/api/auth/register', {
     method: 'POST',
     body: {
@@ -942,6 +950,7 @@ test('Master-1/2/3 Voter ID (>5MB/non-ID reject), 11+3 Eligibility & Ballari iso
       constituency: 'Ballari Parliamentary',
       mobile: '+919900114321',
       email: 'siddharth.rao@example.org',
+      emailVerificationToken: ballariEmailTok,
       password: 'Password123!',
       consentGiven: true
     }
@@ -1052,23 +1061,19 @@ test('Master-1/2/3 Voter ID (>5MB/non-ID reject), 11+3 Eligibility & Ballari iso
   assert.equal(twoBlink.data.outcome, 'passed');
   assert.ok(twoBlink.data.reason.includes('Liveness Verification Successful!'));
 
-  // Dual OTP channel checks: unverified email blocked 403; verified email + unconfigured SMTP returns 503 + masked sa*****@
-  const emailUnverifiedSend = await reqJson('/api/voting/otp/send', {
+  // Ballari voter proceeds directly from 2-blink face verification to blockchain vote casting (no voting OTP)
+  const ballariCast = await reqJson('/api/voting/cast', {
     method: 'POST',
     token: ballariToken,
-    body: { electionId: bElec.id, faceVerificationId: twoBlink.data.verificationId, channel: 'email' }
+    body: {
+      electionId: bElec.id,
+      candidateId: bElec.candidates[0].id,
+      faceVerificationId: twoBlink.data.verificationId
+    }
   });
-  assert.equal(emailUnverifiedSend.status, 403);
-
-  dbMod.db.prepare('UPDATE voters SET email_verified = 1 WHERE id = ?').run(ballariId);
-  const emailSmtpMissing = await reqJson('/api/voting/otp/send', {
-    method: 'POST',
-    token: ballariToken,
-    body: { electionId: bElec.id, faceVerificationId: twoBlink.data.verificationId, channel: 'email' }
-  });
-  assert.equal(emailSmtpMissing.status, 503);
-  assert.equal(emailSmtpMissing.data.destinationMasked, 'si*****@example.org');
-  assert.equal(secMod.maskMobile('+919900114321'), '******4321');
+  assert.equal(ballariCast.status, 201);
+  assert.ok(ballariCast.data.receipt?.receiptCode);
+  assert.equal(secMod.maskEmail('siddharth.rao@example.org'), 'si*****@example.org');
 });
 
 test('Master-5 Candidate History & Public Performance search, filters, 8-section profile, Data Not Available honesty & admin CRUD', async () => {
@@ -1163,12 +1168,8 @@ test('Master-5 Candidate History & Public Performance search, filters, 8-section
 });
 
 
-test('Master-1B Shared Indian Voter ID classifier, bilingual/classic auto-fill, Aadhaar/Screenshot rejection & E.164 mobile format', async () => {
+test('Master-1B Shared Indian Voter ID classifier, bilingual/classic auto-fill, Aadhaar/Screenshot rejection', async () => {
   const parser = await import('../src/utils/voterIdParser.ts');
-  const provMod = await import('../server/providers.ts');
-
-  assert.equal(provMod.normalizeMobileE164('7483934406'), '+917483934406');
-  assert.equal(provMod.normalizeMobileE164('+91 98765 43210'), '+919876543210');
 
   // Modern Bilingual Indian e-EPIC Voter ID with Devanagari + English
   const bilingual = parser.parseAndClassifyVoterCardText(`
@@ -1399,4 +1400,181 @@ test('PRD-2.3/6.2/6.3 OCR strictly separates Elector Name from Father/Husband/Mo
   assert.equal(okMatch.status, 200);
   assert.ok(okMatch.data.reason.includes('Face Verification Successful! Your identity has been verified.'));
   assert.ok(okMatch.data.reason.includes('Face Match: 100%'));
+});
+
+
+test('Pre-registration Email OTP validation (invalid/expired/attempt-limit/resend), unique email, shared mobile, unique EPIC & independent logins', async () => {
+  const sharedMobile = '9876543210';
+  const emailA = 'parent.nair@example.org';
+  const emailB = 'child.nair@example.org';
+
+  // 1. Incorrect OTP rejection + attempt limit (429 after 5 wrong attempts)
+  const cidFail = `reg-fail-${crypto.randomUUID()}`;
+  dbMod.db.prepare(`
+    INSERT INTO registration_email_otps (
+      challenge_id, email, otp_hash, expires_at, attempts, max_attempts, delivery_status, created_at
+    ) VALUES (?, ?, ?, ?, 0, 5, 'sent', ?)
+  `).run(cidFail, emailA, secMod.hashOtp(cidFail, '112233'), Date.now() + 300_000, Date.now() - 40_000);
+
+  for (let i = 0; i < 5; i++) {
+    const wrongOtp = await reqJson('/api/auth/register/email-otp/verify', {
+      method: 'POST',
+      body: { challengeId: cidFail, email: emailA, otp: '999999' }
+    });
+    assert.equal(wrongOtp.status, 400);
+  }
+  const lockedOtp = await reqJson('/api/auth/register/email-otp/verify', {
+    method: 'POST',
+    body: { challengeId: cidFail, email: emailA, otp: '112233' }
+  });
+  assert.equal(lockedOtp.status, 429);
+
+  // 2. Expired OTP rejection (400)
+  const cidExp = `reg-exp-${crypto.randomUUID()}`;
+  dbMod.db.prepare(`
+    INSERT INTO registration_email_otps (
+      challenge_id, email, otp_hash, expires_at, attempts, max_attempts, delivery_status, created_at
+    ) VALUES (?, ?, ?, ?, 0, 5, 'sent', ?)
+  `).run(cidExp, emailA, secMod.hashOtp(cidExp, '223344'), Date.now() - 5_000, Date.now() - 350_000);
+
+  const expiredOtp = await reqJson('/api/auth/register/email-otp/verify', {
+    method: 'POST',
+    body: { challengeId: cidExp, email: emailA, otp: '223344' }
+  });
+  assert.equal(expiredOtp.status, 400);
+
+  // 3. Resend cooldown enforced (429 within 30s of non-failed send), while after cooldown resend invalidates old challenge
+  const cidRecent = `reg-cool-${crypto.randomUUID()}`;
+  dbMod.db.prepare(`
+    INSERT INTO registration_email_otps (
+      challenge_id, email, otp_hash, expires_at, attempts, max_attempts, delivery_status, created_at
+    ) VALUES (?, ?, ?, ?, 0, 5, 'sent', ?)
+  `).run(cidRecent, emailA, secMod.hashOtp(cidRecent, '334455'), Date.now() + 300_000, Date.now() - 2_000);
+
+  const resendCooldown = await reqJson('/api/auth/register/email-otp/send', {
+    method: 'POST',
+    body: { email: emailA }
+  });
+  assert.equal(resendCooldown.status, 429);
+
+  // Age the prior row >30s and simulate resend (send creates new row or hits 503 if SMTP unconfigured)
+  dbMod.db.prepare('UPDATE registration_email_otps SET created_at = ? WHERE challenge_id = ?').run(Date.now() - 35_000, cidRecent);
+  await reqJson('/api/auth/register/email-otp/send', {
+    method: 'POST',
+    body: { email: emailA }
+  });
+  // Old challenge cidRecent must now be marked consumed_at by the resend!
+  const oldChallengeReplay = await reqJson('/api/auth/register/email-otp/verify', {
+    method: 'POST',
+    body: { challengeId: cidRecent, email: emailA, otp: '334455' }
+  });
+  assert.equal(oldChallengeReplay.status, 400);
+
+  // 4. Complete email verification & register Parent using shared mobile number
+  const tokA = await issueVerifiedEmailToken(emailA);
+  const regA = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Meera Nair',
+      dob: '1974-03-15',
+      gender: 'Female',
+      epicNumber: 'KRL7711001',
+      constituencyId: 'const-42',
+      mobile: sharedMobile,
+      email: emailA,
+      emailVerificationToken: tokA,
+      password: 'MeeraPassword!1',
+      consentGiven: true
+    }
+  });
+  assert.equal(regA.status, 201);
+  assert.equal(regA.data.voter.epicNumber, 'KRL7711001');
+  assert.equal(regA.data.voter.emailVerified, true);
+
+  // 5. Same email address cannot register a second account (send rejects 409)
+  const dupEmailSend = await reqJson('/api/auth/register/email-otp/send', {
+    method: 'POST',
+    body: { email: emailA }
+  });
+  assert.equal(dupEmailSend.status, 409);
+
+  // Replaying already-consumed email token fails (403)
+  const replayTokenReg = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Replay User',
+      dob: '1991-01-01',
+      gender: 'Female',
+      epicNumber: 'KRL7799009',
+      constituencyId: 'const-42',
+      mobile: sharedMobile,
+      email: emailA,
+      emailVerificationToken: tokA,
+      password: 'Password!99',
+      consentGiven: true
+    }
+  });
+  assert.equal(replayTokenReg.status, 403);
+
+  // 6. Adult child registers with EXACT SAME family mobile number, own unique email & unique EPIC
+  const tokB = await issueVerifiedEmailToken(emailB);
+  const regB = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Karthik Nair',
+      dob: '2002-06-21',
+      gender: 'Male',
+      epicNumber: 'KRL7722002',
+      constituencyId: 'const-42',
+      mobile: sharedMobile,
+      email: emailB,
+      emailVerificationToken: tokB,
+      password: 'KarthikPassword!2',
+      consentGiven: true
+    }
+  });
+  assert.equal(regB.status, 201);
+  assert.equal(regB.data.voter.epicNumber, 'KRL7722002');
+  assert.equal(regB.data.voter.mobile, sharedMobile);
+  assert.equal(regB.data.voter.emailVerified, true);
+
+  // 7. Duplicate EPIC must still be rejected (409) even with unique email
+  const tokDupEpic = await issueVerifiedEmailToken('unique.other@example.org');
+  const dupEpic = await reqJson('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Duplicate Attempt',
+      dob: '1990-01-01',
+      gender: 'Male',
+      epicNumber: 'KRL7711001',
+      constituencyId: 'const-42',
+      mobile: '+919988776655',
+      email: 'unique.other@example.org',
+      emailVerificationToken: tokDupEpic,
+      password: 'SomePassword!9',
+      consentGiven: true
+    }
+  });
+  assert.equal(dupEpic.status, 409);
+
+  // 8. Independent password & account isolation per voter
+  const wrongPass = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { identifier: 'KRL7722002', password: 'MeeraPassword!1' }
+  });
+  assert.equal(wrongPass.status, 401);
+
+  const loginA = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { identifier: 'KRL7711001', password: 'MeeraPassword!1' }
+  });
+  const loginB = await reqJson('/api/auth/login', {
+    method: 'POST',
+    body: { identifier: 'KRL7722002', password: 'KarthikPassword!2' }
+  });
+  assert.equal(loginA.status, 200);
+  assert.equal(loginB.status, 200);
+  assert.notEqual(loginA.data.user.id, loginB.data.user.id);
+  assert.equal(loginA.data.user.epicNumber, 'KRL7711001');
+  assert.equal(loginB.data.user.epicNumber, 'KRL7722002');
 });

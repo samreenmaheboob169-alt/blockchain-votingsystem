@@ -10,7 +10,7 @@ import {
   hashOtp,
   hashPassword,
   maskEmail,
-  maskMobile,
+  sha256Hex,
   validateVoterIdFormat,
   verifyOtpHash,
   verifyPassword
@@ -18,7 +18,6 @@ import {
 import {
   getProviderStatus,
   sendRealEmail,
-  sendRealSms,
   verifyVoterAgainstOfficialService
 } from './providers.ts';
 import {
@@ -111,6 +110,161 @@ export function createApiRouter() {
   // ============================================================
   // 2. VOTER REGISTRATION
   // ============================================================
+  // Pre-Registration Email OTP Send & Verify (Required before registration finishes)
+  router.post('/auth/register/email-otp/send', async (req, res) => {
+    const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ success: false, message: 'A valid email address is required.' });
+      return;
+    }
+
+    const emailTaken = db.prepare('SELECT id FROM voters WHERE LOWER(email) = LOWER(?)').get(cleanEmail);
+    if (emailTaken) {
+      res.status(409).json({
+        success: false,
+        message: 'This email address is already linked to another voter account. Each voter must verify their own email.'
+      });
+      return;
+    }
+
+    const rate = checkRateLimit(`reg_email_otp:${cleanEmail}`, 8, 60 * 60 * 1000);
+    if (!rate.allowed) {
+      res.status(429).json({
+        success: false,
+        message: `Email OTP rate limit reached. Retry in ${rate.retryAfterSec}s.`
+      });
+      return;
+    }
+
+    const recent = db
+      .prepare("SELECT created_at FROM registration_email_otps WHERE LOWER(email) = LOWER(?) AND delivery_status != 'failed' ORDER BY created_at DESC LIMIT 1")
+      .get(cleanEmail) as { created_at?: number } | undefined;
+    if (recent?.created_at && Date.now() - recent.created_at < 30 * 1000) {
+      const waitSec = Math.ceil((30 * 1000 - (Date.now() - recent.created_at)) / 1000);
+      res.status(429).json({
+        success: false,
+        message: `Please wait ${waitSec}s before requesting another Email OTP.`
+      });
+      return;
+    }
+
+    const challengeId = `reg-otp-${crypto.randomUUID()}`;
+    const otp = generateSecureOtp();
+    const otpHash = hashOtp(challengeId, otp);
+    const now = Date.now();
+    const expiresAt = now + 5 * 60 * 1000;
+
+    db.prepare('UPDATE registration_email_otps SET consumed_at = ? WHERE LOWER(email) = LOWER(?) AND consumed_at IS NULL').run(
+      now,
+      cleanEmail
+    );
+
+    const delivery = await sendRealEmail({
+      voterId: `pre-reg:${cleanEmail}`,
+      toEmail: cleanEmail,
+      subject: 'ElectraChain Registration — Email Verification OTP',
+      text: `Your ElectraChain Registration Email Verification OTP is: ${otp}\n\nThis code expires in 5 minutes (max 5 attempts). Enter it in the registration form to verify your email address.`,
+      triggerType: 'email_verification',
+      safeSummary: 'Registration email OTP verification (code redacted)'
+    });
+
+    db.prepare(`
+      INSERT INTO registration_email_otps (
+        challenge_id, email, otp_hash, expires_at, attempts, max_attempts, delivery_status, provider_message_id, created_at
+      ) VALUES (?, ?, ?, ?, 0, 5, ?, ?, ?)
+    `).run(
+      challengeId,
+      cleanEmail,
+      otpHash,
+      expiresAt,
+      delivery.status,
+      delivery.providerMessageId || null,
+      now
+    );
+
+    if (!delivery.delivered) {
+      res.status(503).json({
+        success: false,
+        providerConfigured: delivery.providerConfigured,
+        deliveryStatus: delivery.status,
+        failureCode: delivery.failureCode,
+        destinationMasked: maskEmail(cleanEmail),
+        message: delivery.failureMessage || 'Unable to deliver Email OTP. Check email provider configuration.'
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      challengeId,
+      expiresAt,
+      cooldownSeconds: 30,
+      deliveryStatus: delivery.status,
+      providerMessageId: delivery.providerMessageId,
+      destinationMasked: maskEmail(cleanEmail),
+      message: `A 6-digit OTP was sent to ${maskEmail(cleanEmail)}. Valid for 5 minutes.`
+    });
+  });
+
+  router.post('/auth/register/email-otp/verify', (req, res) => {
+    const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+    const challengeId = String(req.body?.challengeId || '').trim();
+    const otp = String(req.body?.otp || '').trim();
+
+    if (!cleanEmail || !challengeId || !otp) {
+      res.status(400).json({ success: false, message: 'Email, challenge ID, and OTP code are required.' });
+      return;
+    }
+
+    const challenge = db
+      .prepare('SELECT * FROM registration_email_otps WHERE challenge_id = ? AND LOWER(email) = LOWER(?)')
+      .get(challengeId, cleanEmail) as Record<string, any> | undefined;
+
+    if (!challenge) {
+      res.status(400).json({ success: false, message: 'Email OTP challenge not found. Request a new OTP.' });
+      return;
+    }
+    if (challenge.consumed_at || challenge.verified_at) {
+      res.status(400).json({ success: false, message: 'This OTP code has already been used or replaced.' });
+      return;
+    }
+    if (Date.now() > Number(challenge.expires_at)) {
+      res.status(400).json({ success: false, message: 'Email OTP has expired. Please request a new code.' });
+      return;
+    }
+    if (Number(challenge.attempts) >= Number(challenge.max_attempts)) {
+      res.status(429).json({ success: false, message: 'Too many incorrect OTP attempts. Request a new Email OTP.' });
+      return;
+    }
+
+    const ok = verifyOtpHash(challenge.challenge_id, otp, challenge.otp_hash);
+    if (!ok) {
+      const nextAttempts = Number(challenge.attempts) + 1;
+      db.prepare('UPDATE registration_email_otps SET attempts = ? WHERE challenge_id = ?').run(
+        nextAttempts,
+        challenge.challenge_id
+      );
+      const remaining = Math.max(0, Number(challenge.max_attempts) - nextAttempts);
+      res.status(400).json({
+        success: false,
+        message: remaining > 0 ? `Incorrect OTP. ${remaining} attempt(s) remaining.` : 'Incorrect OTP. Maximum attempts exceeded; request a new OTP.'
+      });
+      return;
+    }
+
+    const emailVerificationToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = sha256Hex(emailVerificationToken);
+    db.prepare(
+      'UPDATE registration_email_otps SET verified_at = ?, verification_token_hash = ? WHERE challenge_id = ?'
+    ).run(Date.now(), tokenHash, challenge.challenge_id);
+
+    res.json({
+      success: true,
+      emailVerificationToken,
+      message: 'Email Verified Successfully!'
+    });
+  });
+
   router.post('/auth/register', async (req, res) => {
     const ip = getClientIp(req);
     const rate = checkRateLimit(`register:${ip}`, 25, 15 * 60 * 1000);
@@ -135,7 +289,7 @@ export function createApiRouter() {
       email,
       password,
       consentGiven,
-      smsNotificationsEnabled,
+      emailVerificationToken,
       emailNotificationsEnabled
     } = req.body || {};
 
@@ -185,13 +339,49 @@ export function createApiRouter() {
     }
 
     const protectedRef = generateProtectedVoterRef(epicValidation.normalized);
-    const existing = db
-      .prepare('SELECT id FROM voters WHERE epic_number = ? OR voter_id_protected_ref = ? OR LOWER(email) = ?')
-      .get(epicValidation.normalized, protectedRef, cleanEmail);
-    if (existing) {
+    // Enforce verified Email OTP before completing registration
+    const tokenStr = String(emailVerificationToken || '').trim();
+    if (!tokenStr) {
+      res.status(403).json({
+        success: false,
+        message: 'Email OTP verification is required before completing registration.'
+      });
+      return;
+    }
+    const tokenHash = sha256Hex(tokenStr);
+    const verifiedOtpRow = db
+      .prepare(
+        `SELECT * FROM registration_email_otps
+         WHERE LOWER(email) = LOWER(?) AND verification_token_hash = ? AND verified_at IS NOT NULL AND consumed_at IS NULL`
+      )
+      .get(cleanEmail, tokenHash) as Record<string, any> | undefined;
+
+    if (!verifiedOtpRow || Date.now() - Number(verifiedOtpRow.verified_at) > 30 * 60 * 1000) {
+      res.status(403).json({
+        success: false,
+        message: 'Email verification token is invalid or expired. Verify your email OTP again.'
+      });
+      return;
+    }
+
+    const existingByEpic = db
+      .prepare('SELECT id FROM voters WHERE UPPER(epic_number) = UPPER(?) OR voter_id_protected_ref = ?')
+      .get(epicValidation.normalized, protectedRef);
+    if (existingByEpic) {
       res.status(409).json({
         success: false,
-        message: 'A voter record with this Voter ID or email address already exists.'
+        message: `A voter account with Voter ID / EPIC ${epicValidation.normalized} already exists. Each citizen must use their own unique Voter ID.`
+      });
+      return;
+    }
+
+    const existingByEmail = db
+      .prepare('SELECT id FROM voters WHERE LOWER(email) = LOWER(?)')
+      .get(cleanEmail);
+    if (existingByEmail) {
+      res.status(409).json({
+        success: false,
+        message: 'This email address is already linked to another voter account. Use your own email address (multiple family accounts may still share a mobile number).'
       });
       return;
     }
@@ -224,7 +414,6 @@ export function createApiRouter() {
     const status = age < 18 ? 'ineligible' : 'pending';
     const voterId = `voter-${crypto.randomUUID()}`;
     const nowIso = new Date().toISOString();
-    const smsOptIn = smsNotificationsEnabled === false ? 0 : 1;
     const emailOptIn = emailNotificationsEnabled === false ? 0 : 1;
 
     db.prepare(`
@@ -233,10 +422,10 @@ export function createApiRouter() {
         state, district, constituency_id, constituency, constituency_verified,
         verification_status, is_registered_for_election, has_voted_elections_json,
         registered_at, role, password_hash, failed_login_attempts,
-        mobile_verified, email_verified, consent_given, consent_timestamp,
+        mobile_verified, email_verified, email_verified_at, consent_given, consent_timestamp,
         document_status, face_enrolled, face_review_status,
         sms_notifications_enabled, email_notifications_enabled, is_demo_account
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, 'voter', ?, 0, 0, 0, 1, ?, 'not_submitted', 0, 'not_started', ?, ?, 0)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, 'voter', ?, 0, 0, 1, ?, 1, ?, 'not_submitted', 0, 'not_started', 0, ?, 0)
     `).run(
       voterId,
       epicValidation.normalized,
@@ -255,8 +444,13 @@ export function createApiRouter() {
       nowIso,
       hashPassword(String(password)),
       nowIso,
-      smsOptIn,
+      nowIso,
       emailOptIn
+    );
+
+    db.prepare('UPDATE registration_email_otps SET consumed_at = ? WHERE challenge_id = ?').run(
+      Date.now(),
+      verifiedOtpRow.challenge_id
     );
 
     const sessionToken = generateSessionToken();
@@ -275,23 +469,12 @@ export function createApiRouter() {
       `New voter registered (${resolvedConstName}). Initial status: ${status.toUpperCase()} (${officialCheck.reason})`
     );
 
-    const smsRes = smsOptIn
-      ? await sendRealSms({
-          voterId,
-          toMobile: cleanMobile,
-          body: `ElectraChain: Registration received for ${resolvedConstName}. Next step: verify mobile, email, and upload Voter ID.`,
-          triggerType: 'registration_completed',
-          safeSummary: 'Registration acknowledgement SMS',
-          allowRetry: true
-        })
-      : null;
-
     const emailRes = emailOptIn
       ? await sendRealEmail({
           voterId,
           toEmail: cleanEmail,
-          subject: 'ElectraChain — Registration Received (Pending Verification)',
-          text: `Hello ${String(fullName).trim()},\n\nYour ElectraChain registration has been recorded with status: ${status.toUpperCase()}.\nConstituency: ${resolvedConstName} (${resolvedDistrict}, ${resolvedState})\n\nNext steps:\n1. Verify your mobile number and email address.\n2. Upload your Voter ID document for OCR & officer review.\n3. Enroll your live face reference.\n\nNote: ${officialCheck.reason}`,
+          subject: 'ElectraChain — Registration Received (Email Verified)',
+          text: `Hello ${String(fullName).trim()},\n\nYour ElectraChain registration has been recorded with status: ${status.toUpperCase()}.\nVoter ID / EPIC: ${epicValidation.normalized}\nConstituency: ${resolvedConstName} (${resolvedDistrict}, ${resolvedState})\n\nYour email has been verified. Next steps: wait for Election Officer review of your uploaded Voter ID if pending, then verify via two-blink face match in Vote Booth.\n\nNote: ${officialCheck.reason}`,
           triggerType: 'registration_completed',
           safeSummary: 'Registration acknowledgement email',
           allowRetry: true
@@ -305,11 +488,11 @@ export function createApiRouter() {
       message:
         status === 'ineligible'
           ? 'Registration recorded, but voter is ineligible due to minimum age requirement (18+).'
-          : `Registration submitted! Account is marked Pending Verification until mobile, email, Voter ID document, and officer checks are completed. (${officialCheck.reason})`,
+          : `Registration submitted! Account is marked Pending Verification until Voter ID document and officer verification checks are completed. (${officialCheck.reason})`,
       token: sessionToken,
       voter: formatVoterRow(createdRow),
       officialVerification: officialCheck,
-      notifications: { sms: smsRes, email: emailRes }
+      notifications: { email: emailRes }
     });
   });
 
@@ -326,9 +509,13 @@ export function createApiRouter() {
       return;
     }
 
-    const voter = db
-      .prepare('SELECT * FROM voters WHERE UPPER(epic_number) = UPPER(?) OR LOWER(email) = LOWER(?)')
-      .get(cleanId, cleanId) as Record<string, any> | undefined;
+    // Prioritize unique EPIC / Voter ID as primary credential; fallback to unique email (never shared mobile)
+    const voter = (db
+      .prepare('SELECT * FROM voters WHERE UPPER(epic_number) = UPPER(?)')
+      .get(cleanId) ||
+      db
+        .prepare('SELECT * FROM voters WHERE LOWER(email) = LOWER(?)')
+        .get(cleanId)) as Record<string, any> | undefined;
 
     if (!voter) {
       addSecurityAlert('medium', 'UNAUTHORIZED_ACCESS', `Failed login attempt for unknown identifier "${cleanId}"`, ip);
@@ -471,8 +658,8 @@ export function createApiRouter() {
   // ============================================================
   router.post('/auth/contact/send-otp', requireAuth, async (req, res) => {
     const { channel } = req.body || {};
-    if (channel !== 'mobile' && channel !== 'email') {
-      res.status(400).json({ success: false, message: 'Channel must be "mobile" or "email".' });
+    if (channel !== 'email') {
+      res.status(400).json({ success: false, message: 'Mobile SMS OTP has been disabled; only Email verification is supported.' });
       return;
     }
 
@@ -492,7 +679,7 @@ export function createApiRouter() {
          WHERE voter_id = ? AND purpose = ?
          ORDER BY created_at DESC LIMIT 1`
       )
-      .get(voter.id, channel === 'mobile' ? 'mobile_verify' : 'email_verify') as { created_at?: number } | undefined;
+      .get(voter.id, 'email_verify') as { created_at?: number } | undefined;
 
     if (recent?.created_at && Date.now() - recent.created_at < 30 * 1000) {
       const waitSec = Math.ceil((30 * 1000 - (Date.now() - recent.created_at)) / 1000);
@@ -509,7 +696,7 @@ export function createApiRouter() {
     const verifyToken = channel === 'email' ? crypto.randomBytes(24).toString('hex') : null;
     const now = Date.now();
     const expiresAt = now + 5 * 60 * 1000;
-    const purpose = channel === 'mobile' ? 'mobile_verify' : 'email_verify';
+    const purpose = 'email_verify';
 
     db.prepare('UPDATE otp_challenges SET consumed_at = ? WHERE voter_id = ? AND purpose = ? AND consumed_at IS NULL').run(
       now,
@@ -519,23 +706,14 @@ export function createApiRouter() {
 
     const verifyUrl = verifyToken ? `${getAppBaseUrl(req)}/?verifyEmailToken=${encodeURIComponent(verifyToken)}` : '';
 
-    const delivery =
-      channel === 'mobile'
-        ? await sendRealSms({
-            voterId: voter.id,
-            toMobile: voter.mobile,
-            body: `ElectraChain Mobile Verification Code: ${otp}. Expires in 5 minutes. Do not share this code.`,
-            triggerType: 'mobile_verification',
-            safeSummary: 'Mobile ownership verification OTP (code redacted)'
-          })
-        : await sendRealEmail({
+    const delivery = await sendRealEmail({
             voterId: voter.id,
             toEmail: voter.email,
             subject: 'ElectraChain — Verify Your Email Address',
             text: `Hello ${voter.full_name},\n\nConfirm your ElectraChain email address using either method below (valid for 5 minutes):\n\n1. Verification Link: ${verifyUrl}\n2. One-Time Email Code: ${otp}\n\nIf you did not request this, you can safely ignore this message.`,
-            triggerType: 'email_verification',
-            safeSummary: 'Email ownership verification link & OTP (code redacted)'
-          });
+      triggerType: 'email_verification',
+      safeSummary: 'Email ownership verification link & OTP (code redacted)'
+    });
 
     db.prepare(`
       INSERT INTO otp_challenges (
@@ -563,7 +741,7 @@ export function createApiRouter() {
         deliveryStatus: delivery.status,
         failureCode: delivery.failureCode,
         message: delivery.failureMessage || 'Verification message could not be delivered.',
-        destinationMasked: channel === 'mobile' ? maskMobile(voter.mobile) : maskEmail(voter.email)
+        destinationMasked: maskEmail(voter.email)
       });
       return;
     }
@@ -575,18 +753,15 @@ export function createApiRouter() {
       cooldownSeconds: 30,
       deliveryStatus: delivery.status,
       providerMessageId: delivery.providerMessageId,
-      destinationMasked: channel === 'mobile' ? maskMobile(voter.mobile) : maskEmail(voter.email),
-      message:
-        channel === 'mobile'
-          ? `A 6-digit verification code was sent to ${maskMobile(voter.mobile)}.`
-          : `A verification link and 6-digit code were sent to ${maskEmail(voter.email)}.`
+      destinationMasked: maskEmail(voter.email),
+      message: `A verification link and 6-digit code were sent to ${maskEmail(voter.email)}.`
     });
   });
 
   router.post('/auth/contact/verify', requireAuth, (req, res) => {
     const { challengeId, otp, channel } = req.body || {};
     const voter = req.auth!.voter;
-    const purpose = channel === 'mobile' ? 'mobile_verify' : 'email_verify';
+    const purpose = 'email_verify';
 
     const challenge = db
       .prepare('SELECT * FROM otp_challenges WHERE challenge_id = ? AND voter_id = ? AND purpose = ?')
@@ -626,10 +801,7 @@ export function createApiRouter() {
     const nowIso = new Date().toISOString();
     db.prepare('UPDATE otp_challenges SET consumed_at = ? WHERE challenge_id = ?').run(Date.now(), challenge.challenge_id);
 
-    if (channel === 'mobile') {
-      db.prepare('UPDATE voters SET mobile_verified = 1, mobile_verified_at = ? WHERE id = ?').run(nowIso, voter.id);
-      addAuditLog('MOBILE_VERIFIED', voter.epic_number, `Mobile ownership confirmed (${maskMobile(voter.mobile)})`);
-    } else {
+    {
       db.prepare('UPDATE voters SET email_verified = 1, email_verified_at = ? WHERE id = ?').run(nowIso, voter.id);
       addAuditLog('EMAIL_VERIFIED', voter.epic_number, `Email ownership confirmed (${maskEmail(voter.email)})`);
     }
@@ -683,17 +855,15 @@ export function createApiRouter() {
   });
 
   router.patch('/voter/me/preferences', requireAuth, (req, res) => {
-    const { smsNotificationsEnabled, emailNotificationsEnabled } = req.body || {};
+    const { emailNotificationsEnabled } = req.body || {};
     const voter = req.auth!.voter;
-    const smsVal = smsNotificationsEnabled === undefined ? voter.sms_notifications_enabled : smsNotificationsEnabled ? 1 : 0;
     const emailVal = emailNotificationsEnabled === undefined ? voter.email_notifications_enabled : emailNotificationsEnabled ? 1 : 0;
 
-    db.prepare('UPDATE voters SET sms_notifications_enabled = ?, email_notifications_enabled = ? WHERE id = ?').run(
-      smsVal,
+    db.prepare('UPDATE voters SET sms_notifications_enabled = 0, email_notifications_enabled = ? WHERE id = ?').run(
       emailVal,
       voter.id
     );
-    addAuditLog('NOTIFICATION_PREFS_UPDATED', voter.epic_number, `SMS notices=${Boolean(smsVal)}, Email notices=${Boolean(emailVal)}`);
+    addAuditLog('NOTIFICATION_PREFS_UPDATED', voter.epic_number, `Email notices=${Boolean(emailVal)}`);
     const updated = db.prepare('SELECT * FROM voters WHERE id = ?').get(voter.id) as Record<string, any>;
     res.json({ success: true, voter: formatVoterRow(updated) });
   });

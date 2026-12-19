@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
 import crypto from 'node:crypto';
 import { db } from './db.ts';
-import { maskEmail, maskMobile } from './security.ts';
+import { maskEmail } from './security.ts';
 
 export interface DeliveryResult {
   delivered: boolean;
@@ -13,17 +13,6 @@ export interface DeliveryResult {
   failureCode?: string;
   failureMessage?: string;
 }
-
-export function normalizeMobileE164(raw: string): string {
-  const cleaned = String(raw || '').replace(/[\s()-]/g, '');
-  if (!cleaned) return '';
-  if (cleaned.startsWith('+')) return cleaned;
-  const digits = cleaned.replace(/\D/g, '');
-  if (/^[6-9]\d{9}$/.test(digits)) return `+91${digits}`;
-  if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
-  return `+${digits}`;
-}
-
 
 function escapeHtmlBasic(str: string): string {
   return str
@@ -130,11 +119,6 @@ export function resolveEmailProviderConfig(): {
 }
 
 export function getProviderStatus() {
-  const smsConfigured = Boolean(
-    process.env.TWILIO_ACCOUNT_SID &&
-      process.env.TWILIO_AUTH_TOKEN &&
-      process.env.TWILIO_FROM_NUMBER
-  );
   const emailCfg = resolveEmailProviderConfig();
   const emailConfigured = emailCfg.configured;
   const officialFeedConfigured = Boolean(
@@ -151,11 +135,6 @@ export function getProviderStatus() {
     .get('admin_passcode_hash') as { value?: string } | undefined;
 
   return {
-    sms: {
-      provider: 'Twilio SMS API',
-      configured: smsConfigured,
-      requiredEnvVars: ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER']
-    },
     email: {
       provider: emailCfg.provider,
       configured: emailConfigured,
@@ -249,171 +228,6 @@ function recordOrUpdateNotification(params: {
     throw err;
   }
   return id;
-}
-
-/**
- * Sends a real SMS via Twilio REST API when configured.
- * Strictly NEVER fakes delivery or leaks OTP codes in logs/DB summary when credentials are missing.
- */
-export async function sendRealSms(params: {
-  voterId: string;
-  toMobile: string;
-  body: string;
-  triggerType: string;
-  safeSummary: string;
-  allowRetry?: boolean;
-  dedupeKey?: string;
-  existingNotificationId?: string;
-}): Promise<DeliveryResult> {
-  const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
-  const token = process.env.TWILIO_AUTH_TOKEN?.trim();
-  const from = process.env.TWILIO_FROM_NUMBER?.trim();
-  const masked = maskMobile(params.toMobile);
-  const retryJson =
-    params.allowRetry && params.triggerType !== 'voting_otp' && params.triggerType !== 'mobile_verification'
-      ? JSON.stringify({ toMobile: params.toMobile, body: params.body, triggerType: params.triggerType, safeSummary: params.safeSummary })
-      : null;
-
-  if (!sid || !token || !from) {
-    const failureMessage =
-      'Real SMS provider is not configured. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER in environment variables.';
-    const notificationId = recordOrUpdateNotification({
-      existingNotificationId: params.existingNotificationId,
-      voterId: params.voterId,
-      channel: 'sms',
-      triggerType: params.triggerType,
-      recipientMasked: masked,
-      summary: params.safeSummary,
-      provider: 'Twilio SMS API',
-      status: 'failed',
-      failureCode: 'PROVIDER_NOT_CONFIGURED',
-      failureMessage,
-      dedupeKey: params.dedupeKey
-    });
-    return {
-      delivered: false,
-      providerConfigured: false,
-      provider: 'Twilio SMS API',
-      notificationId,
-      status: 'failed',
-      failureCode: 'PROVIDER_NOT_CONFIGURED',
-      failureMessage
-    };
-  }
-
-  try {
-    const normalizedTo = normalizeMobileE164(params.toMobile);
-    const authHeader = Buffer.from(`${sid}:${token}`).toString('base64');
-    const form = new URLSearchParams({
-      To: normalizedTo,
-      From: from,
-      Body: params.body
-    });
-
-    const response = await fetch(
-      `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${authHeader}`,
-          'Content-Type': 'application/x-www-form-urlencoded'
-        },
-        body: form.toString(),
-        signal: AbortSignal.timeout(10000)
-      }
-    );
-
-    const payload = (await response.json().catch(() => ({}))) as {
-      sid?: string;
-      status?: string;
-      code?: number;
-      message?: string;
-    };
-
-    if (!response.ok || !payload.sid) {
-      const failureCode = payload.code ? `TWILIO_${payload.code}` : `HTTP_${response.status}`;
-      const failureMessage = payload.message || 'SMS provider rejected the message.';
-      const status = response.status >= 500 && retryJson ? 'retry_scheduled' : 'failed';
-      const notificationId = recordOrUpdateNotification({
-        existingNotificationId: params.existingNotificationId,
-        voterId: params.voterId,
-        channel: 'sms',
-        triggerType: params.triggerType,
-        recipientMasked: masked,
-        summary: params.safeSummary,
-        provider: 'Twilio SMS API',
-        status,
-        failureCode,
-        failureMessage,
-        retryPayloadJson: status === 'retry_scheduled' ? retryJson : null,
-        dedupeKey: params.dedupeKey
-      });
-      return {
-        delivered: false,
-        providerConfigured: true,
-        provider: 'Twilio SMS API',
-        notificationId,
-        status,
-        failureCode,
-        failureMessage
-      };
-    }
-
-    const mappedStatus =
-      payload.status === 'delivered'
-        ? 'delivered'
-        : payload.status === 'queued'
-          ? 'queued'
-          : 'sent';
-
-    const notificationId = recordOrUpdateNotification({
-      existingNotificationId: params.existingNotificationId,
-      voterId: params.voterId,
-      channel: 'sms',
-      triggerType: params.triggerType,
-      recipientMasked: masked,
-      summary: params.safeSummary,
-      provider: 'Twilio SMS API',
-      providerMessageId: payload.sid,
-      status: mappedStatus,
-      dedupeKey: params.dedupeKey
-    });
-
-    return {
-      delivered: true,
-      providerConfigured: true,
-      provider: 'Twilio SMS API',
-      providerMessageId: payload.sid,
-      notificationId,
-      status: mappedStatus
-    };
-  } catch (err) {
-    const failureMessage = err instanceof Error ? err.message : 'Network error reaching SMS provider';
-    const status = retryJson ? 'retry_scheduled' : 'failed';
-    const notificationId = recordOrUpdateNotification({
-      existingNotificationId: params.existingNotificationId,
-      voterId: params.voterId,
-      channel: 'sms',
-      triggerType: params.triggerType,
-      recipientMasked: masked,
-      summary: params.safeSummary,
-      provider: 'Twilio SMS API',
-      status,
-      failureCode: 'NETWORK_ERROR',
-      failureMessage,
-      retryPayloadJson: retryJson,
-      dedupeKey: params.dedupeKey
-    });
-    return {
-      delivered: false,
-      providerConfigured: true,
-      provider: 'Twilio SMS API',
-      notificationId,
-      status,
-      failureCode: 'NETWORK_ERROR',
-      failureMessage
-    };
-  }
 }
 
 /**

@@ -67,14 +67,11 @@ export const ElectionDashboard: React.FC<ElectionDashboardProps> = ({
   const [docPreviewMime, setDocPreviewMime] = useState<string>('');
   const [loadingDocPreview, setLoadingDocPreview] = useState(false);
 
-  // Contact verification (real Mobile & Email OTP)
-  const [mobileChallengeId, setMobileChallengeId] = useState<string | null>(null);
-  const [mobileOtp, setMobileOtp] = useState('');
-  const [mobileMsg, setMobileMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // Contact verification (real Email OTP)
   const [emailChallengeId, setEmailChallengeId] = useState<string | null>(null);
   const [emailOtp, setEmailOtp] = useState('');
   const [emailMsg, setEmailMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [otpBusy, setOtpBusy] = useState<'mobile' | 'email' | null>(null);
+  const [otpBusy, setOtpBusy] = useState<'email' | null>(null);
 
   // Re-upload ID document from dashboard
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -151,28 +148,20 @@ export const ElectionDashboard: React.FC<ElectionDashboardProps> = ({
     return () => clearInterval(timer);
   }, [activeElectionEndDate]);
 
-  const handleSendContactOtp = async (channel: 'mobile' | 'email') => {
+  const handleSendContactOtp = async (channel: 'email' = 'email') => {
     setOtpBusy(channel);
-    if (channel === 'mobile') setMobileMsg(null);
-    else setEmailMsg(null);
+    setEmailMsg(null);
 
     try {
       const { ok, data } = await apiRequest<any>('/api/auth/contact/send-otp', {
         method: 'POST',
-        body: { channel }
+        body: { channel: 'email' }
       });
       if (ok && data?.success) {
-        if (channel === 'mobile') {
-          setMobileChallengeId(data.challengeId);
-          setMobileMsg({ ok: true, text: data.message });
-        } else {
-          setEmailChallengeId(data.challengeId);
-          setEmailMsg({ ok: true, text: data.message });
-        }
+        setEmailChallengeId(data.challengeId);
+        setEmailMsg({ ok: true, text: data.message });
       } else {
-        const msg = { ok: false, text: data?.message || `Failed to send ${channel} verification code.` };
-        if (channel === 'mobile') setMobileMsg(msg);
-        else setEmailMsg(msg);
+        setEmailMsg({ ok: false, text: data?.message || 'Failed to send email verification code.' });
       }
       await fetchVoterDashboard();
     } finally {
@@ -180,34 +169,26 @@ export const ElectionDashboard: React.FC<ElectionDashboardProps> = ({
     }
   };
 
-  const handleVerifyContactOtp = async (channel: 'mobile' | 'email') => {
-    const challengeId = channel === 'mobile' ? mobileChallengeId : emailChallengeId;
-    const otp = channel === 'mobile' ? mobileOtp : emailOtp;
+  const handleVerifyContactOtp = async (channel: 'email' = 'email') => {
+    const challengeId = emailChallengeId;
+    const otp = emailOtp;
     if (!challengeId || otp.length !== 6) return;
 
     setOtpBusy(channel);
     try {
       const { ok, data } = await apiRequest<any>('/api/auth/contact/verify', {
         method: 'POST',
-        body: { channel, challengeId, otp }
+        body: { channel: 'email', challengeId, otp }
       });
       if (ok && data?.success) {
-        if (channel === 'mobile') {
-          setMobileMsg({ ok: true, text: data.message });
-          setMobileChallengeId(null);
-          setMobileOtp('');
-        } else {
-          setEmailMsg({ ok: true, text: data.message });
-          setEmailChallengeId(null);
-          setEmailOtp('');
-        }
+        setEmailMsg({ ok: true, text: data.message });
+        setEmailChallengeId(null);
+        setEmailOtp('');
         if (data.voter) ElectraChainStore.setCurrentUser(data.voter);
         await ElectraChainStore.hydrateFromServer();
         await fetchVoterDashboard();
       } else {
-        const msg = { ok: false, text: data?.message || 'Verification failed.' };
-        if (channel === 'mobile') setMobileMsg(msg);
-        else setEmailMsg(msg);
+        setEmailMsg({ ok: false, text: data?.message || 'Verification failed.' });
       }
     } finally {
       setOtpBusy(null);
@@ -644,7 +625,7 @@ export const ElectionDashboard: React.FC<ElectionDashboardProps> = ({
         </>
       )}
 
-      {/* SECTION 2: My Profile, Real Contact Verification (SMS & Email OTP) & Face Enrollment */}
+      {/* SECTION 2: My Profile, Email Ownership Verification & Face Enrollment */}
       {section === 'profile' && currentUser && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -690,11 +671,8 @@ export const ElectionDashboard: React.FC<ElectionDashboardProps> = ({
                 <div className="pt-2 space-y-1.5 font-sans">
                   <p className="font-bold text-slate-800 dark:text-slate-200">Verification Progress &amp; Next Steps:</p>
                   <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                    <span className={currentUser.mobileVerified ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}>
-                      {currentUser.mobileVerified ? '✓ Mobile Verified' : '○ Verify Mobile OTP'}
-                    </span>
                     <span className={currentUser.emailVerified ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}>
-                      {currentUser.emailVerified ? '✓ Email Verified' : '○ Verify Email'}
+                      {currentUser.emailVerified ? '✓ Email Verified' : '○ Verify Email OTP'}
                     </span>
                     <span className={currentUser.documentStatus === 'approved' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}>
                       {currentUser.documentStatus === 'approved' ? '✓ Voter ID Approved' : `○ ID Doc: ${currentUser.documentStatus || 'not_submitted'}`}
@@ -707,23 +685,6 @@ export const ElectionDashboard: React.FC<ElectionDashboardProps> = ({
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 font-sans space-y-1.5">
                   <p className="font-bold text-slate-800 dark:text-slate-200">Notification Preferences:</p>
                   <div className="flex flex-wrap gap-3 text-[11px]">
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={currentUser.smsNotificationsEnabled !== false}
-                        onChange={async e => {
-                          const { ok, data } = await apiRequest<any>('/api/voter/me/preferences', {
-                            method: 'PATCH',
-                            body: { smsNotificationsEnabled: e.target.checked }
-                          });
-                          if (ok && data?.voter) {
-                            ElectraChainStore.setCurrentUser(data.voter);
-                            setPrefMessage('Notification preferences updated.');
-                          }
-                        }}
-                      />
-                      <span>SMS Alerts</span>
-                    </label>
                     <label className="flex items-center gap-1.5 cursor-pointer">
                       <input
                         type="checkbox"
@@ -747,66 +708,29 @@ export const ElectionDashboard: React.FC<ElectionDashboardProps> = ({
               </div>
             </div>
 
-            {/* Real Mobile & Email Ownership Verification */}
+            {/* Real Email Ownership Verification & Contact Mobile */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5 shadow-sm">
               <h3 className="font-bold text-slate-900 dark:text-white text-base flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                <span>Real Mobile & Email Ownership Verification</span>
+                <span>Registered Contact &amp; Email Verification</span>
               </h3>
 
-              {/* Mobile OTP Block */}
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+              {/* Contact Mobile Info (Shared family mobile supported — no SMS OTP) */}
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Phone className="w-4 h-4 text-blue-700 dark:text-blue-400" />
                     <div>
                       <p className="font-bold text-slate-900 dark:text-white">{currentUser.mobile}</p>
                       <p className="text-[11px] text-slate-500">
-                        Twilio SMS: {providerStatus.sms.configured ? 'Configured' : 'Not Configured on Server'}
+                        Registered Contact Number (Shared family mobile numbers permitted)
                       </p>
                     </div>
                   </div>
-                  {currentUser.mobileVerified ? (
-                    <span className="px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold text-[11px] flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Verified
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={otpBusy === 'mobile'}
-                      onClick={() => handleSendContactOtp('mobile')}
-                      className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-600 text-white font-semibold text-[11px]"
-                    >
-                      {otpBusy === 'mobile' ? 'Sending...' : 'Send SMS OTP'}
-                    </button>
-                  )}
+                  <span className="px-2.5 py-1 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-[11px]">
+                    Contact Only
+                  </span>
                 </div>
-
-                {mobileMsg && (
-                  <p className={`text-[11px] ${mobileMsg.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
-                    {mobileMsg.text}
-                  </p>
-                )}
-
-                {mobileChallengeId && !currentUser.mobileVerified && (
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      maxLength={6}
-                      placeholder="6-digit SMS code"
-                      value={mobileOtp}
-                      onChange={e => setMobileOtp(e.target.value.replace(/\D/g, ''))}
-                      className="flex-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 font-mono text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleVerifyContactOtp('mobile')}
-                      className="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold text-xs"
-                    >
-                      Confirm
-                    </button>
-                  </div>
-                )}
               </div>
 
               {/* Email OTP Block */}
@@ -1121,22 +1045,22 @@ export const ElectionDashboard: React.FC<ElectionDashboardProps> = ({
         </div>
       )}
 
-      {/* SECTION 5: Notification History (Honest SMS/Email Delivery Log) */}
+      {/* SECTION 5: Notification History (Honest Email Delivery Log) */}
       {section === 'notifications' && currentUser && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-sm">
           <div className="pb-4 border-b border-slate-200 dark:border-slate-800">
             <h3 className="font-bold text-slate-900 dark:text-white text-base flex items-center gap-2">
               <Bell className="w-5 h-5 text-blue-700 dark:text-blue-400" />
-              <span>Notification Delivery History (SMS & Email)</span>
+              <span>Email Delivery History</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Every SMS and email trigger is logged honestly with real provider status and redacted OTP codes.
+              Every registration OTP, notice, and vote confirmation email is logged honestly with provider status.
             </p>
           </div>
 
           {myNotifications.length === 0 ? (
             <div className="p-8 text-center rounded-xl bg-slate-50 dark:bg-slate-950 border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500">
-              No SMS or email notifications recorded for this account yet.
+              No email notifications recorded for this account yet.
             </div>
           ) : (
             <div className="space-y-2.5 text-xs">

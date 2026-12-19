@@ -74,7 +74,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ setCurrentTab, c
   const [providerStatus, setProviderStatus] = useState<ProviderStatusSummary>(ElectraChainStore.getProviderStatus());
   const [notificationConfig, setNotificationConfig] = useState<NotificationTemplateConfig>({
     reminderDaysBefore: [7, 1],
-    smsFooter: 'ElectraChain Secure Voting',
     emailSignature: 'ElectraChain Election Verification Authority',
     autoRetryEnabled: true,
     maxRetries: 3
@@ -351,7 +350,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ setCurrentTab, c
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Review private Voter ID documents, approve manual identity verifications, manage constituencies & election lifecycles, and monitor SMS/Email delivery.
+            Review private Voter ID documents, approve manual identity verifications, manage constituencies & election lifecycles, and monitor Email delivery.
           </p>
         </div>
 
@@ -407,7 +406,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ setCurrentTab, c
           { id: 'elections', label: `Elections (${elections.length})`, icon: Building2 },
           { id: 'voters', label: `Electoral Roll (${voters.length})`, icon: Users },
           { id: 'constituencies', label: `Constituencies (${constituencies.length})`, icon: MapPin },
-          { id: 'notifications', label: `Providers & SMS/Email`, icon: Bell },
+          { id: 'notifications', label: `Providers & Email`, icon: Bell },
           { id: 'monitoring', label: 'Monitoring & Receipts', icon: BarChart3 },
           { id: 'alerts', label: `Alerts (${alerts.filter(a => !a.resolved).length})`, icon: ShieldAlert },
           { id: 'audit', label: `Audit (${auditLogs.length})`, icon: Clock }
@@ -768,7 +767,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ setCurrentTab, c
                     <td className="px-3 py-2.5 font-sans">{v.gender || 'N/A'}</td>
                     <td className="px-3 py-2.5 font-sans truncate max-w-[140px]">{v.constituency}</td>
                     <td className="px-3 py-2.5 text-[10px]">
-                      SMS:{v.mobileVerified ? '✓' : '✗'} • Mail:{v.emailVerified ? '✓' : '✗'} • Face:{v.faceEnrolled ? '✓' : '✗'}
+                      Mail:{v.emailVerified ? '✓' : '✗'} • Face:{v.faceEnrolled ? '✓' : '✗'}
                     </td>
                     <td className="px-3 py-2.5">
                       {canManageAdmin ? (
@@ -901,9 +900,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ setCurrentTab, c
       {/* Tab 7: Provider Configuration Status & Notification Monitoring */}
       {activeTab === 'notifications' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             {[
-              { title: 'SMS Provider (Twilio)', ...providerStatus.sms },
               { title: `Email Provider (${providerStatus.email.provider})`, ...providerStatus.email },
               { title: 'Official Election API Feed', provider: 'Configured External Feed', ...providerStatus.officialElectionFeed }
             ].map((p, idx) => (
@@ -984,7 +982,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ setCurrentTab, c
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3 shadow-sm">
             <h3 className="font-bold text-slate-900 dark:text-white text-base">Notification Delivery Monitor ({notifications.length})</h3>
             {notifications.length === 0 ? (
-              <p className="text-xs text-slate-500">No SMS/Email delivery attempts recorded yet.</p>
+              <p className="text-xs text-slate-500">No Email delivery attempts recorded yet.</p>
             ) : (
               <div className="space-y-2 text-xs font-mono">
                 {notifications.map(n => (

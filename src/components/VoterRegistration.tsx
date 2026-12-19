@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   UserPlus,
   ShieldCheck,
@@ -17,7 +17,8 @@ import {
   ScanLine,
   RefreshCw,
   Trash2,
-  Users
+  Users,
+  KeyRound
 } from 'lucide-react';
 import { ElectraChainStore } from '../services/store';
 import { apiRequest } from '../services/api';
@@ -50,9 +51,42 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
     password: '',
     confirmPassword: '',
     consentGiven: false,
-    smsNotificationsEnabled: true,
     emailNotificationsEnabled: true
   });
+
+  // Pre-registration Email OTP verification state
+  const [emailChallengeId, setEmailChallengeId] = useState<string | null>(null);
+  const [emailOtpInput, setEmailOtpInput] = useState('');
+  const [emailMaskedDest, setEmailMaskedDest] = useState('');
+  const [emailOtpExpiresAt, setEmailOtpExpiresAt] = useState<number | null>(null);
+  const [emailOtpSecondsRemaining, setEmailOtpSecondsRemaining] = useState(0);
+  const [emailOtpCooldown, setEmailOtpCooldown] = useState(0);
+  const [emailSendingOtp, setEmailSendingOtp] = useState(false);
+  const [emailVerifyingOtp, setEmailVerifyingOtp] = useState(false);
+  const [emailOtpMsg, setEmailOtpMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [emailVerificationToken, setEmailVerificationToken] = useState<string | null>(null);
+  const [emailVerifiedForAddress, setEmailVerifiedForAddress] = useState<string>('');
+
+  useEffect(() => {
+    if (emailOtpCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setEmailOtpCooldown(prev => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [emailOtpCooldown]);
+
+  useEffect(() => {
+    if (!emailOtpExpiresAt) {
+      setEmailOtpSecondsRemaining(0);
+      return;
+    }
+    const tick = () => {
+      setEmailOtpSecondsRemaining(Math.max(0, Math.floor((emailOtpExpiresAt - Date.now()) / 1000)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [emailOtpExpiresAt]);
 
   // Voter ID Document + Real Tesseract.js OCR state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -315,6 +349,10 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
       newErrors.document = 'This field is required — upload and verify a clear Indian Voter ID card (JPG, JPEG, or PNG <= 5 MB).';
     }
 
+    if (!emailVerificationToken || emailVerifiedForAddress !== formData.email.trim().toLowerCase()) {
+      newErrors.emailOtp = 'This field is required — please verify your email address with OTP before completing registration.';
+    }
+
     if (!formData.consentGiven) {
       newErrors.consentGiven = 'This field is required — informed identity consent must be checked.';
     }
@@ -322,7 +360,7 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
     setErrors(newErrors);
     const orderedKeys = [
       'fullName', 'epicNumber', 'dob', 'gender', 'state', 'district',
-      'email', 'mobile', 'password', 'confirmPassword', 'document', 'consentGiven'
+      'email', 'emailOtp', 'mobile', 'password', 'confirmPassword', 'document', 'consentGiven'
     ];
     const firstMissing = orderedKeys.find(k => Boolean(newErrors[k]));
     if (firstMissing) {
@@ -333,6 +371,83 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
 
     setValidationPopup(null);
     return true;
+  };
+
+  const resetEmailVerificationState = () => {
+    setEmailChallengeId(null);
+    setEmailOtpInput('');
+    setEmailMaskedDest('');
+    setEmailOtpExpiresAt(null);
+    setEmailOtpSecondsRemaining(0);
+    setEmailOtpMsg(null);
+    setEmailVerificationToken(null);
+    setEmailVerifiedForAddress('');
+  };
+
+  const handleSendRegistrationEmailOtp = async () => {
+    const emailTrimmed = formData.email.trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(emailTrimmed)) {
+      setErrors(prev => ({ ...prev, email: 'Enter a valid unique email address first.' }));
+      setEmailOtpMsg({ ok: false, text: 'Enter a valid unique email address before sending an OTP.' });
+      return;
+    }
+
+    setEmailSendingOtp(true);
+    setEmailOtpMsg(null);
+    try {
+      const { ok, data } = await apiRequest<any>('/api/auth/register/email-otp/send', {
+        method: 'POST',
+        body: { email: emailTrimmed }
+      });
+      if (ok && data?.success) {
+        setEmailChallengeId(data.challengeId);
+        setEmailMaskedDest(data.destinationMasked || '');
+        setEmailOtpExpiresAt(data.expiresAt || Date.now() + 5 * 60 * 1000);
+        setEmailOtpCooldown(data.cooldownSeconds || 30);
+        setEmailVerificationToken(null);
+        setEmailVerifiedForAddress('');
+        setEmailOtpMsg({ ok: true, text: data.message });
+      } else {
+        setEmailOtpMsg({ ok: false, text: data?.message || 'Unable to send verification email.' });
+      }
+    } catch {
+      setEmailOtpMsg({ ok: false, text: 'Network error sending email verification OTP.' });
+    } finally {
+      setEmailSendingOtp(false);
+    }
+  };
+
+  const handleVerifyRegistrationEmailOtp = async () => {
+    const emailTrimmed = formData.email.trim().toLowerCase();
+    if (!emailChallengeId || emailOtpInput.trim().length !== 6) {
+      setEmailOtpMsg({ ok: false, text: 'Enter the 6-digit OTP sent to your email address.' });
+      return;
+    }
+    setEmailVerifyingOtp(true);
+    setEmailOtpMsg(null);
+    try {
+      const { ok, data } = await apiRequest<any>('/api/auth/register/email-otp/verify', {
+        method: 'POST',
+        body: {
+          challengeId: emailChallengeId,
+          email: emailTrimmed,
+          otp: emailOtpInput.trim()
+        }
+      });
+      if (ok && data?.success && data.emailVerificationToken) {
+        setEmailVerificationToken(data.emailVerificationToken);
+        setEmailVerifiedForAddress(emailTrimmed);
+        setEmailOtpMsg({ ok: true, text: data.message || 'Email Verified Successfully!' });
+        setErrors(prev => ({ ...prev, emailOtp: '' }));
+      } else {
+        setEmailOtpMsg({ ok: false, text: data?.message || 'Incorrect or expired OTP. Please try again.' });
+      }
+    } catch {
+      setEmailOtpMsg({ ok: false, text: 'Network error verifying email OTP.' });
+    } finally {
+      setEmailVerifyingOtp(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -356,7 +471,7 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
           constituency: formData.constituency,
           password: formData.password,
           consentGiven: formData.consentGiven,
-          smsNotificationsEnabled: formData.smsNotificationsEnabled,
+          emailVerificationToken,
           emailNotificationsEnabled: formData.emailNotificationsEnabled
         }
       });
@@ -484,7 +599,7 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
         <div className="inline-block p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 text-amber-900 dark:text-amber-300 text-xs text-left max-w-xl">
           <span className="font-bold">Verification Policy:</span> Submitting a valid Voter ID format does{' '}
           <strong>not</strong> automatically verify your identity against the Election Commission of India. New accounts start as{' '}
-          <span className="font-mono font-semibold">Pending Verification</span> until mobile/email OTP, Voter ID document review, and officer approval are completed.
+          <span className="font-mono font-semibold">Pending Verification</span> until Email OTP verification (completed during registration), Voter ID document review, and officer approval are completed.
         </div>
       </div>
 
@@ -615,7 +730,7 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
                 <CreditCard className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5" />
               </div>
               <p className="text-[10px] text-slate-500 mt-1">
-                Accepts standard 3-letter + 7-digit prefixes (not limited to IND) & legacy XX/00/000/000000 format.
+                Unique account identity per voter. Accepts 3 letters + 7 digits (not limited to IND) & legacy XX/00/000/000000.
               </p>
               {errors.epicNumber && <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">{errors.epicNumber}</p>}
             </div>
@@ -735,7 +850,14 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
                   type="email"
                   placeholder="voter@example.com"
                   value={formData.email}
-                  onChange={e => { setFormData({ ...formData, email: e.target.value }); setErrors(prev => ({ ...prev, email: '' })); }}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setFormData({ ...formData, email: val });
+                    setErrors(prev => ({ ...prev, email: '', emailOtp: '' }));
+                    if (val.trim().toLowerCase() !== emailVerifiedForAddress) {
+                      resetEmailVerificationState();
+                    }
+                  }}
                   className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none transition-colors ${errors.email ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
                 />
                 <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5" />
@@ -759,6 +881,9 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
                 />
                 <Phone className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5" />
               </div>
+              <p className="text-[10px] text-slate-500 mt-1">
+                Shared family/household mobile numbers are allowed — your unique Voter ID identifies your account.
+              </p>
               {errors.mobile && <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">{errors.mobile}</p>}
             </div>
 
@@ -798,6 +923,105 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
                 <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5" />
               </div>
               {errors.confirmPassword && <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">{errors.confirmPassword}</p>}
+            </div>
+
+            {/* Required Pre-Registration Email OTP Verification */}
+            <div
+              data-field="emailOtp"
+              className={`sm:col-span-2 p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border space-y-3 text-xs ${
+                errors.emailOtp
+                  ? 'border-rose-500 ring-2 ring-rose-500/20'
+                  : emailVerificationToken
+                    ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-950/20'
+                    : 'border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                  <div>
+                    <h4 className="font-bold text-slate-900 dark:text-white">
+                      Email Address OTP Verification *
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Each voter account requires a unique verified email address. Real OTP sent via backend email provider.
+                    </p>
+                  </div>
+                </div>
+
+                {emailVerificationToken ? (
+                  <span className="px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-bold text-[11px] flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Email Verified Successfully!</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={emailSendingOtp || (Boolean(emailChallengeId) && emailOtpCooldown > 0)}
+                    onClick={handleSendRegistrationEmailOtp}
+                    className="px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white font-semibold text-xs flex items-center gap-1.5"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>
+                      {emailSendingOtp
+                        ? 'Sending OTP...'
+                        : emailChallengeId
+                          ? (emailOtpCooldown > 0 ? `Resend OTP (${emailOtpCooldown}s)` : 'Resend OTP')
+                          : 'Send Email OTP'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {emailOtpMsg && (
+                <div className={`p-2.5 rounded-xl border text-[11px] font-medium ${
+                  emailOtpMsg.ok
+                    ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
+                    : 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-300'
+                }`}>
+                  {emailOtpMsg.text}
+                  {emailMaskedDest && emailOtpMsg.ok && !emailVerificationToken && (
+                    <span className="ml-1 font-mono font-bold">({emailMaskedDest})</span>
+                  )}
+                </div>
+              )}
+
+              {emailChallengeId && !emailVerificationToken && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                    <span>Enter the 6-digit OTP sent to {emailMaskedDest || formData.email.trim()}</span>
+                    {emailOtpExpiresAt && (
+                      <span className={emailOtpSecondsRemaining > 0 ? 'text-blue-700 dark:text-blue-400 font-semibold' : 'text-rose-600 dark:text-rose-400 font-bold'}>
+                        {emailOtpSecondsRemaining > 0
+                          ? `Expires in ${Math.floor(emailOtpSecondsRemaining / 60)}:${String(emailOtpSecondsRemaining % 60).padStart(2, '0')}`
+                          : 'OTP Expired — Click Resend OTP'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      placeholder="Enter 6-digit Email OTP"
+                      value={emailOtpInput}
+                      onChange={e => setEmailOtpInput(e.target.value.replace(/\D/g, ''))}
+                      className="flex-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 font-mono text-sm tracking-widest text-slate-900 dark:text-white focus:outline-none focus:border-blue-600"
+                    />
+                    <button
+                      type="button"
+                      disabled={emailVerifyingOtp || emailOtpInput.length !== 6 || emailOtpSecondsRemaining === 0}
+                      onClick={handleVerifyRegistrationEmailOtp}
+                      className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs"
+                    >
+                      {emailVerifyingOtp ? 'Verifying...' : 'Verify Email OTP'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {errors.emailOtp && !emailVerificationToken && (
+                <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">{errors.emailOtp}</p>
+              )}
             </div>
           </div>
 
@@ -960,15 +1184,6 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
             <p className="font-bold text-slate-900 dark:text-white">Notification Preferences (Consent & Opt-In)</p>
             <div className="flex flex-wrap gap-4">
-              <label className="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={formData.smsNotificationsEnabled}
-                  onChange={e => setFormData({ ...formData, smsNotificationsEnabled: e.target.checked })}
-                  className="rounded border-slate-300 text-blue-700"
-                />
-                <span>SMS Election Notices &amp; Confirmation</span>
-              </label>
               <label className="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
                 <input
                   type="checkbox"
@@ -1138,7 +1353,7 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
                   onClick={() => setCurrentTab('dashboard')}
                   className="px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-600 text-white text-xs font-semibold flex items-center gap-1.5"
                 >
-                  <span>Verify Mobile, Email & Face in Dashboard</span>
+                  <span>Verify Face & View Eligibility in Dashboard</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}

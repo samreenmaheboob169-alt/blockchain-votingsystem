@@ -44,8 +44,6 @@ export function formatVoterRow(row: Record<string, any>) {
     role: row.role,
     failedLoginAttempts: Number(row.failed_login_attempts || 0),
     lockedUntil: row.locked_until || undefined,
-    mobileVerified: Boolean(row.mobile_verified),
-    mobileVerifiedAt: row.mobile_verified_at || undefined,
     emailVerified: Boolean(row.email_verified),
     emailVerifiedAt: row.email_verified_at || undefined,
     consentGiven: Boolean(row.consent_given),
@@ -57,7 +55,6 @@ export function formatVoterRow(row: Record<string, any>) {
     ocrDiscrepancies: JSON.parse(row.ocr_discrepancies_json || '[]'),
     faceEnrolled: Boolean(row.face_enrolled),
     faceReviewStatus: row.face_review_status || 'not_started',
-    smsNotificationsEnabled: row.sms_notifications_enabled === undefined ? true : Boolean(row.sms_notifications_enabled),
     emailNotificationsEnabled: row.email_notifications_enabled === undefined ? true : Boolean(row.email_notifications_enabled),
     isDemoAccount: Boolean(row.is_demo_account)
   };
@@ -323,7 +320,7 @@ export function evaluateEligibility(voter: Record<string, any>, election: Record
   const latestFace = db
     .prepare(
       `SELECT * FROM face_verifications
-       WHERE voter_id = ? AND (election_id = ? OR purpose = 'manual_review_request') AND consumed_at IS NULL
+       WHERE voter_id = ? AND purpose = 'voting_check' AND election_id = ? AND consumed_at IS NULL
        ORDER BY created_at DESC LIMIT 1`
     )
     .get(voter.id, election.id) as Record<string, any> | undefined;
@@ -335,7 +332,8 @@ export function evaluateEligibility(voter: Record<string, any>, election: Record
           .prepare(
             `SELECT id FROM face_verifications
              WHERE voter_id = ? AND review_decision = 'approved' AND consumed_at IS NULL
-               AND (election_id = ? OR election_id IS NULL OR purpose IN ('manual_review_request', 'enrollment'))
+               AND (purpose = 'manual_review_request' OR outcome = 'manual_review')
+               AND (election_id = ? OR election_id IS NULL)
              ORDER BY reviewed_at DESC, created_at DESC LIMIT 1`
           )
           .get(voter.id, election.id) as Record<string, any> | undefined)
@@ -356,7 +354,6 @@ export function evaluateEligibility(voter: Record<string, any>, election: Record
     withinWindow,
     alreadyVoted,
     verificationOk,
-    mobileVerified: Boolean(voter.mobile_verified),
     emailVerified: Boolean(voter.email_verified),
     faceEnrolled: Boolean(voter.face_enrolled),
     facePassedRecently,

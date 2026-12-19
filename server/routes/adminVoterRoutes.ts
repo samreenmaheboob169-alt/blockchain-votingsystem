@@ -141,7 +141,6 @@ export function registerAdminVoterRoutes(router: express.Router) {
 
     const notificationConfig = getAppConfigJson('notification_config', {
       reminderDaysBefore: [7, 1],
-      smsFooter: 'ElectraChain Secure Voting',
       emailSignature: 'ElectraChain Election Verification Authority',
       autoRetryEnabled: true,
       maxRetries: 3
@@ -329,13 +328,12 @@ export function registerAdminVoterRoutes(router: express.Router) {
   });
 
   router.put('/admin/notification-config', requireElectionOrSysAdmin, (req, res) => {
-    const { reminderDaysBefore, smsFooter, emailSignature, autoRetryEnabled, maxRetries } = req.body || {};
+    const { reminderDaysBefore, emailSignature, autoRetryEnabled, maxRetries } = req.body || {};
     const days = Array.isArray(reminderDaysBefore)
       ? reminderDaysBefore.map(Number).filter(n => Number.isFinite(n) && n > 0 && n <= 30)
       : [7, 1];
     const nextCfg = {
       reminderDaysBefore: days.length > 0 ? days : [7, 1],
-      smsFooter: String(smsFooter || 'ElectraChain Secure Voting').slice(0, 80),
       emailSignature: String(emailSignature || 'ElectraChain Election Verification Authority').slice(0, 120),
       autoRetryEnabled: autoRetryEnabled !== false,
       maxRetries: Math.min(10, Math.max(1, Number(maxRetries || 3)))

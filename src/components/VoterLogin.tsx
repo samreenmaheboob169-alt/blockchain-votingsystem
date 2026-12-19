@@ -155,18 +155,21 @@ export const VoterLogin: React.FC<VoterLoginProps> = ({ setCurrentTab }) => {
           {/* Identifier Field */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Voter ID / EPIC or Email Address
+              Voter ID / EPIC Number (Unique Account Identity) or Email
             </label>
             <div className="relative">
               <input
                 type="text"
-                placeholder="e.g. IND7849102, MHN4829102 or email"
+                placeholder="e.g. NAA3990371, MHN4829102 or your email"
                 value={identifier}
                 onChange={e => setIdentifier(e.target.value)}
                 className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
               />
               <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5" />
             </div>
+            <p className="text-[10px] text-slate-500 mt-1">
+              Voters sharing a household mobile number each log in using their own Voter ID &amp; password.
+            </p>
           </div>
 
           {/* Password Field */}

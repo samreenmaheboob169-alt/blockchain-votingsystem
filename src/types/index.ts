@@ -47,8 +47,6 @@ export interface Voter {
   passwordHash?: string;
   failedLoginAttempts: number;
   lockedUntil?: number;
-  mobileVerified?: boolean;
-  mobileVerifiedAt?: string;
   emailVerified?: boolean;
   emailVerifiedAt?: string;
   consentGiven?: boolean;
@@ -63,7 +61,6 @@ export interface Voter {
   ocrDiscrepancies?: string[];
   faceEnrolled?: boolean;
   faceReviewStatus?: 'not_started' | 'enrolled' | 'manual_review_requested' | 'manual_approved' | 'rejected';
-  smsNotificationsEnabled?: boolean;
   emailNotificationsEnabled?: boolean;
   isDemoAccount?: boolean;
 }
@@ -202,7 +199,7 @@ export interface VotingReceiptRecord {
 export interface NotificationRecord {
   id: string;
   voterId: string;
-  channel: 'sms' | 'email';
+  channel: 'email';
   triggerType:
     | 'registration_completed'
     | 'mobile_verification'
@@ -226,11 +223,6 @@ export interface NotificationRecord {
 }
 
 export interface ProviderStatusSummary {
-  sms: {
-    provider: string;
-    configured: boolean;
-    requiredEnvVars: string[];
-  };
   email: {
     provider: string;
     configured: boolean;
@@ -292,7 +284,6 @@ export type SupportedLanguage =
 
 export interface NotificationTemplateConfig {
   reminderDaysBefore: number[];
-  smsFooter: string;
   emailSignature: string;
   autoRetryEnabled: boolean;
   maxRetries: number;

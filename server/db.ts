@@ -205,6 +205,21 @@ export function initializeDatabase() {
       FOREIGN KEY (voter_id) REFERENCES voters(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS registration_email_otps (
+      challenge_id TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      otp_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      verified_at INTEGER,
+      verification_token_hash TEXT,
+      consumed_at INTEGER,
+      delivery_status TEXT NOT NULL DEFAULT 'queued',
+      provider_message_id TEXT,
+      created_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS otp_challenges (
       challenge_id TEXT PRIMARY KEY,
       voter_id TEXT NOT NULL,

@@ -1,7 +1,7 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import { db } from '../db.ts';
-import { fetchOfficialElectionFeed, sendRealEmail, sendRealSms } from '../providers.ts';
+import { fetchOfficialElectionFeed, sendRealEmail } from '../providers.ts';
 import {
   addAuditLog,
   formatElectionRow,
@@ -235,16 +235,7 @@ export function registerAdminElectionRoutes(router: express.Router) {
           normalizeConstituencyName(v.constituency) === normalizeConstituencyName(String(constituency));
         if (!sameConst) continue;
         notifiedCount++;
-        if (v.mobile_verified && v.sms_notifications_enabled) {
-          await sendRealSms({
-            voterId: v.id,
-            toMobile: v.mobile,
-            body: `ElectraChain Notice: "${title}" scheduled for ${constituency}. Window: ${new Date(resolvedStart).toLocaleDateString()} to ${new Date(resolvedEnd).toLocaleDateString()}.`,
-            triggerType: 'election_scheduled',
-            safeSummary: `Election schedule notice SMS for ${elecId}`,
-            allowRetry: true
-          });
-        }
+        
         if (v.email_verified && v.email_notifications_enabled) {
           await sendRealEmail({
             voterId: v.id,
@@ -323,16 +314,7 @@ export function registerAdminElectionRoutes(router: express.Router) {
         (elec.constituency_id && v.constituency_id === elec.constituency_id) ||
         normalizeConstituencyName(v.constituency) === normalizeConstituencyName(elec.constituency);
       if (!sameConst) continue;
-      if (v.mobile_verified && v.sms_notifications_enabled) {
-        await sendRealSms({
-          voterId: v.id,
-          toMobile: v.mobile,
-          body: `ElectraChain Update: Schedule updated for "${elec.title}". New window: ${new Date(nextStart).toLocaleString()} to ${new Date(nextEnd).toLocaleString()} (${nextTz}).`,
-          triggerType: 'schedule_changed',
-          safeSummary: `Schedule update SMS for ${elec.id}`,
-          allowRetry: true
-        });
-      }
+      
       if (v.email_verified && v.email_notifications_enabled) {
         await sendRealEmail({
           voterId: v.id,
@@ -385,16 +367,7 @@ export function registerAdminElectionRoutes(router: express.Router) {
           (elec.constituency_id && v.constituency_id === elec.constituency_id) ||
           normalizeConstituencyName(v.constituency) === normalizeConstituencyName(elec.constituency);
         if (!sameConst) continue;
-        if (v.mobile_verified && v.sms_notifications_enabled) {
-          await sendRealSms({
-            voterId: v.id,
-            toMobile: v.mobile,
-            body: `ElectraChain Notice: Election "${elec.title}" (${elec.constituency}) has been CANCELLED.`,
-            triggerType: 'schedule_changed',
-            safeSummary: `Cancellation notice SMS for ${elec.id}`,
-            allowRetry: true
-          });
-        }
+        
         if (v.email_verified && v.email_notifications_enabled) {
           await sendRealEmail({
             voterId: v.id,

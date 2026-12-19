@@ -209,12 +209,6 @@ export const VoterVerification: React.FC<VoterVerificationProps> = ({ setCurrent
                     <span className="text-slate-900 dark:text-slate-200">{verificationResult.voter.gender || 'Prefer not to say'}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Mobile Ownership:</span>
-                    <span className={verificationResult.voter.mobileVerified ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-400 font-semibold'}>
-                      {verificationResult.voter.mobileVerified ? 'Verified' : 'Unverified'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
                     <span>Email Ownership:</span>
                     <span className={verificationResult.voter.emailVerified ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-400 font-semibold'}>
                       {verificationResult.voter.emailVerified ? 'Verified' : 'Unverified'}

@@ -110,7 +110,6 @@ export const AdminNotificationConfigPanel: React.FC<{
   onUpdated: (msg: string) => Promise<void>;
 }> = ({ initialConfig, onUpdated }) => {
   const [daysText, setDaysText] = useState((initialConfig.reminderDaysBefore || [7, 1]).join(', '));
-  const [smsFooter, setSmsFooter] = useState(initialConfig.smsFooter || 'ElectraChain Secure Voting');
   const [emailSignature, setEmailSignature] = useState(initialConfig.emailSignature || 'ElectraChain Authority');
   const [autoRetry, setAutoRetry] = useState(initialConfig.autoRetryEnabled !== false);
   const [maxRetries, setMaxRetries] = useState(initialConfig.maxRetries || 3);
@@ -123,7 +122,7 @@ export const AdminNotificationConfigPanel: React.FC<{
       const reminderDaysBefore = daysText.split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n) && n > 0);
       const { ok, data } = await apiRequest<any>('/api/admin/notification-config', {
         method: 'PUT',
-        body: { reminderDaysBefore, smsFooter, emailSignature, autoRetryEnabled: autoRetry, maxRetries }
+        body: { reminderDaysBefore, emailSignature, autoRetryEnabled: autoRetry, maxRetries }
       });
       await onUpdated(ok ? 'Notification schedule & templates saved.' : (data?.message || 'Save failed.'));
     } finally {
@@ -184,7 +183,7 @@ export const AdminNotificationConfigPanel: React.FC<{
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div>
           <label className="block font-semibold mb-1">Reminder Days Before Start (comma-separated)</label>
           <input
@@ -193,15 +192,6 @@ export const AdminNotificationConfigPanel: React.FC<{
             onChange={e => setDaysText(e.target.value)}
             placeholder="7, 1"
             className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3 py-2 font-mono"
-          />
-        </div>
-        <div>
-          <label className="block font-semibold mb-1">SMS Sender Footer</label>
-          <input
-            type="text"
-            value={smsFooter}
-            onChange={e => setSmsFooter(e.target.value)}
-            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3 py-2"
           />
         </div>
         <div>

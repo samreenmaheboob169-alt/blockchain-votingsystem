@@ -97,11 +97,6 @@ export class ElectraChainStore {
   private static auditLogs: AuditLog[] = INITIAL_AUDIT_LOGS;
   private static talliesByElection: Record<string, Record<string, number>> = {};
   private static providerStatus: ProviderStatusSummary = {
-    sms: {
-      provider: 'Twilio SMS API',
-      configured: false,
-      requiredEnvVars: ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER']
-    },
     email: {
       provider: 'SMTP (Nodemailer)',
       configured: false,

@@ -135,9 +135,12 @@ export function extractDobFromText(raw: string): string {
   return '';
 }
 
+const RELATION_KEYWORD_RE =
+  /(?:\b(?:father|fath[eo]r|fatner|husband|husb[ae]nd|mother|moth[eo]r|guardian|relation)['’]?s?\b|\b(?:s\s*\/\s*o|w\s*\/\s*o|d\s*\/\s*o|c\s*\/\s*o)\b|\b(?:son|wife|daughter|care)\s+of\b|पिता|पति|माता)/i;
+
 function cleanExtractedNameCandidate(candidate: string): string {
   return String(candidate || '')
-    .replace(/\s+(?:Father|Husband|Mother|Guardian|Age|Gender|Sex|DOB|Date\s+of\s+Birth|Male|Female).*$/i, '')
+    .replace(/\s+(?:Father|Fath[eo]r|Husband|Husb[ae]nd|Mother|Guardian|Relation|S\s*\/\s*O|W\s*\/\s*O|D\s*\/\s*O|C\s*\/\s*O|Son\s+of|Wife\s+of|Daughter\s+of|Age|Gender|Sex|DOB|Date\s+of\s+Birth|Male|Female).*$/i, '')
     .replace(/[^A-Za-z\s.'-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -145,37 +148,65 @@ function cleanExtractedNameCandidate(candidate: string): string {
 
 export function extractNameFromText(raw: string): string {
   const lines = String(raw || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const isRelationLine = (line: string) =>
-    /\b(?:father|husband|mother|guardian|relation)['’]?s?\b/i.test(line) && !/elector/i.test(line);
+  const relationNames = new Set<string>();
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (isRelationLine(line)) continue;
+    if (RELATION_KEYWORD_RE.test(line)) {
+      const relAfterLabel = line.replace(/^.*?(?:father|fath[eo]r|fatner|husband|husb[ae]nd|mother|moth[eo]r|guardian|relation)['’]?s?(?:\s*n[aeo]r?me)?\s*[:\-;.]*\s*/i, '');
+      const relClean = cleanExtractedNameCandidate(relAfterLabel);
+      if (relClean.length >= 3 && !/\belector\b/i.test(line)) {
+        relationNames.add(relClean.toLowerCase());
+      }
+      if (/[:\-;.]?\s*$/.test(line) && lines[i + 1]) {
+        const nextRelClean = cleanExtractedNameCandidate(lines[i + 1]);
+        if (nextRelClean.length >= 3) relationNames.add(nextRelClean.toLowerCase());
+      }
+    }
+  }
 
-    // With delimiter (: - ; .) — supports noisy bilingual prefixes like "HT / Name : Ananya" or "Narne : ..."
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+
+    if (RELATION_KEYWORD_RE.test(line)) {
+      const relIdx = line.search(RELATION_KEYWORD_RE);
+      const beforeRel = relIdx > 0 ? line.slice(0, relIdx).trim() : '';
+      if (/(?:Elector'?s?\s*N[ae]me|Voter'?s?\s*N[ae]me|Full\s*N[ae]me|\bN[aeo]r?me)/i.test(beforeRel)) {
+        line = beforeRel;
+      } else {
+        continue;
+      }
+    }
+
+    if (i > 0 && RELATION_KEYWORD_RE.test(lines[i - 1]) && !/(?:N[aeo]r?me|Elector|Voter)/i.test(line)) {
+      continue;
+    }
+
     const colonMatch = line.match(
       /(?:Elector'?s?\s*N[ae]me|Voter'?s?\s*N[ae]me|Full\s*N[ae]me|\bN[aeo]r?me)\s*[:\-;.]+\s*([A-Za-z][A-Za-z\s.'-]{2,48})/i
     );
     if (colonMatch && colonMatch[1]) {
       const cleaned = cleanExtractedNameCandidate(colonMatch[1]);
-      if (cleaned.length >= 3) return cleaned;
+      if (cleaned.length >= 3 && !relationNames.has(cleaned.toLowerCase())) return cleaned;
     }
 
-    // Delimiter dropped by OCR: "/ Name Rahul Sharma" or "Elector's Name Rahul Sharma" or "Name  RAHUL SHARMA"
     const spaceMatch = line.match(
       /(?:Elector'?s?\s*N[ae]me|Voter'?s?\s*N[ae]me|\/\s*N[aeo]r?me)\s+([A-Za-z][A-Za-z\s.'-]{2,48})/i
     ) || line.match(/\bName\s{2,}([A-Za-z][A-Za-z\s.'-]{2,48})/i)
       || line.match(/\bName\s+([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){1,3})/);
     if (spaceMatch && spaceMatch[1]) {
       const cleaned = cleanExtractedNameCandidate(spaceMatch[1]);
-      if (cleaned.length >= 3) return cleaned;
+      if (cleaned.length >= 3 && !relationNames.has(cleaned.toLowerCase())) return cleaned;
     }
 
-    // Multiline label at end of line (e.g., "aH / Name :" followed on next line by "RAHUL SHARMA")
     if (/(?:Elector'?s?\s*N[ae]me|Voter'?s?\s*N[ae]me|\/\s*N[aeo]r?me|\bName)\s*[:\-;.]?\s*$/i.test(line) && lines[i + 1]) {
-      if (!isRelationLine(lines[i + 1])) {
+      if (!RELATION_KEYWORD_RE.test(lines[i + 1])) {
         const nextCand = cleanExtractedNameCandidate(lines[i + 1]);
-        if (nextCand.length >= 3 && !/^(?:male|female|dob|date|gender|sex|father|husband|epic)$/i.test(nextCand)) {
+        if (
+          nextCand.length >= 3 &&
+          !relationNames.has(nextCand.toLowerCase()) &&
+          !/^(?:male|female|dob|date|gender|sex|father|husband|mother|epic)$/i.test(nextCand)
+        ) {
           return nextCand;
         }
       }

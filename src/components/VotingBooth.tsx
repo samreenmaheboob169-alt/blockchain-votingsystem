@@ -83,6 +83,7 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
   const [serverTimeIso, setServerTimeIso] = useState<string>('');
   const [faceVerificationId, setFaceVerificationId] = useState<string | null>(null);
   const [faceVerified, setFaceVerified] = useState<boolean>(false);
+  const [faceSimilarityScore, setFaceSimilarityScore] = useState<number | null>(null);
 
   // Voting-Time Backend System OTP (SMS and/or Email)
   const [otpChannel, setOtpChannel] = useState<'sms' | 'email' | 'both'>('sms');
@@ -136,6 +137,7 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
 
   useEffect(() => {
     setFaceVerified(false);
+    setFaceSimilarityScore(null);
     setFaceVerificationId(null);
     setOtpChallengeId(null);
     setOtpInput('');
@@ -648,6 +650,7 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
                     electionId={selectedElectionId}
                     onSuccess={res => {
                       setFaceVerified(true);
+                      setFaceSimilarityScore(typeof res.similarityScore === 'number' ? res.similarityScore : null);
                       setFaceVerificationId(res.verificationId || null);
                       void handleSendVotingOtp(otpChannel, res.verificationId || null);
                     }}
@@ -669,8 +672,13 @@ export const VotingBooth: React.FC<VotingBoothProps> = ({
                       <p className="font-bold">
                         {currentUser.faceReviewStatus === 'manual_approved' && !faceVerificationId
                           ? 'Security Gate 1 Passed: Officer Manual Identity Verification Approved'
-                          : 'Security Gate 1 Passed: Live Face & Blink Liveness Verified'}
+                          : 'Face Verification Successful! Your identity has been verified.'}
                       </p>
+                      {faceSimilarityScore !== null && (
+                        <p className="text-[11px] font-mono font-bold text-emerald-800 dark:text-emerald-200 mt-0.5">
+                          Face Match: {Math.round(faceSimilarityScore * 100)}% – Verified Successfully.
+                        </p>
+                      )}
                       <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
                         Proceed to Security Gate 2 to receive and verify your system-generated Voting OTP.
                       </p>

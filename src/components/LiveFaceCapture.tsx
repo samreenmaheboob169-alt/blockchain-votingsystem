@@ -316,19 +316,31 @@ export const LiveFaceCapture: React.FC<LiveFaceCaptureProps> = ({
 
         if (ok && data?.success) {
           stopCamera();
+          const scorePct =
+            typeof data.similarityScore === 'number'
+              ? Math.round(Number(data.similarityScore) * 100)
+              : null;
           setStatusType('success');
-          setStatusMessage('Liveness Verification Successful!');
+          setStatusMessage(
+            scorePct !== null
+              ? `Face Verification Successful! Your identity has been verified. Face Match: ${scorePct}% – Verified Successfully.`
+              : 'Face Verification Successful! Your identity has been verified.'
+          );
           onSuccess({
             verificationId: data.verificationId,
             similarityScore: data.similarityScore
           });
         } else {
           setStatusType(data?.outcome === 'manual_review' ? 'warning' : 'error');
+          const failPct =
+            typeof data?.similarityScore === 'number'
+              ? ` (Similarity: ${Math.round(Number(data.similarityScore) * 100)}%)`
+              : '';
           setStatusMessage(
             data?.needsReEnroll
               ? data.reason
               : data?.outcome === 'failed'
-                ? 'Face Does Not Match the Registered Voter!'
+                ? `Face Mismatch Detected! The captured face does not match the registered Voter ID photograph.${failPct}`
                 : data?.reason || data?.message || 'Face verification failed. Please look at the camera and blink twice.'
           );
           if (data?.outcome === 'manual_review' || data?.outcome === 'failed') {

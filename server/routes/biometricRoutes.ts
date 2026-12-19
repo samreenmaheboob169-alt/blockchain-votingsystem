@@ -209,14 +209,15 @@ export function registerBiometricRoutes(router: express.Router) {
           enrollmentAlreadyCleared ||
           idSim >= 0.60;
 
-        similarity = Number((enrolledCompatible ? enrolledSim : idSim).toFixed(4));
+        similarity = Number((idCompatible && idSim >= threshold ? idSim : enrolledCompatible ? enrolledSim : idSim).toFixed(4));
+        const scorePct = Math.round(similarity * 100);
 
         if (!idCrossCheckPassed) {
           outcome = 'failed';
-          reason = `Face Does Not Match the Registered Voter! Live capture did not align with uploaded Voter ID portrait (${(idSim * 100).toFixed(1)}%).`;
+          reason = `Face Mismatch Detected! The captured face does not match the registered Voter ID photograph. (Face Match: ${Math.round(idSim * 100)}%)`;
         } else if (similarity >= threshold) {
           outcome = 'passed';
-          reason = `Liveness Verification Successful! Live face matched ${enrolledCompatible ? 'enrolled & Voter ID' : 'verified Voter ID'} reference (${(similarity * 100).toFixed(1)}% confidence) with 2/2 blink & motion liveness verified.`;
+          reason = `Face Verification Successful! Your identity has been verified. Face Match: ${scorePct}% – Verified Successfully. (Liveness Verification Successful!)`;
           // If verified directly against upgraded 128-dim ID portrait while enrolled template was legacy, upgrade face_templates automatically
           if (!enrolledCompatible && idCompatible) {
             const nowEnrollIso = new Date().toISOString();
@@ -236,7 +237,7 @@ export function registerBiometricRoutes(router: express.Router) {
           reason = `Match confidence (${(similarity * 100).toFixed(1)}%) fell in the inconclusive review band. Please retry in better lighting or request Verification Officer manual review.`;
         } else {
           outcome = 'failed';
-          reason = `Face Does Not Match the Registered Voter! (${(similarity * 100).toFixed(1)}% < ${(threshold * 100).toFixed(0)}% required threshold). Ballot access remains blocked.`;
+          reason = `Face Mismatch Detected! The captured face does not match the registered Voter ID photograph. (Face Match: ${scorePct}% < ${Math.round(threshold * 100)}% required).`;
         }
       }
     }

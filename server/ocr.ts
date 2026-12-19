@@ -221,7 +221,8 @@ export async function extractVoterIdWithGemini(params: {
   const prompt = [
     'Extract all visible voter identity details from this uploaded Voter ID card image or document (including Indian Election Commission EPIC cards in English or regional languages).',
     'Carefully read the EPIC / Voter ID number printed on the card (typically 3 uppercase letters followed by 7 digits like ABC1234567, or legacy format XX/00/000/000000). Ignore any spaces between letters and digits.',
-    'Extract the Elector Name in English/Latin letters if shown (transliterate cleanly if only regional script appears), Date of Birth in YYYY-MM-DD format (only if exact date is printed; leave empty if only age/year appears), Gender (Male, Female, or Other), and any State, District, or Constituency name visible.',
+    'CRITICAL: Extract ONLY the Elector / Cardholder own Name into fullName. NEVER put Father\'s Name, Husband\'s Name, Mother\'s Name, Guardian\'s Name, or S/O / W/O / D/O (पिता / पति का नाम) into fullName. If the cardholder own name is unclear or only a relation name is readable, leave fullName empty.',
+    'Extract Date of Birth in YYYY-MM-DD format only if exact date is printed (leave empty if only age/year appears), Gender (Male, Female, or Other), and any State, District, or Constituency name visible.',
     'Set isVoterIdCard to false if the image is a random photo, selfie, scenery, Aadhaar card, PAN card, driving licence, passport, or unrelated document.'
   ].join(' ');
 

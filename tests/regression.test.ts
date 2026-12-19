@@ -1331,3 +1331,72 @@ test('Email provider resolver supports Resend API, Brevo API, SendGrid API, Gmai
   assert.equal(testRes.data.success, false);
   assert.ok(testRes.data.message.includes('RESEND_API_KEY'));
 });
+
+
+test('PRD-2.3/6.2/6.3 OCR strictly separates Elector Name from Father/Husband/Mother & Biometric endpoints display exact PRD score and mismatch alerts', async () => {
+  const parser = await import('../src/utils/voterIdParser.ts');
+
+  // Father/Husband before Elector Name must NOT populate Father name as fullName
+  const fatherFirst = parser.parseAndClassifyVoterCardText(`
+    ELECTION COMMISSION OF INDIA
+    EPIC No: XYZ1234567
+    Father's Name: Ramesh Kulkarni
+    Elector's Name: Priya Kulkarni
+    Gender: Female
+    Date of Birth: 15-08-1996
+  `);
+  assert.equal(fatherFirst.isVoterIdCard, true);
+  assert.equal(fatherFirst.fullName, 'Priya Kulkarni');
+  assert.equal(fatherFirst.epicNumber, 'XYZ1234567');
+  assert.equal(fatherFirst.gender, 'Female');
+  assert.equal(fatherFirst.dob, '1996-08-15');
+
+  // Only Husband/Father name visible -> must leave fullName empty rather than misassigning relative
+  const onlyRelation = parser.parseAndClassifyVoterCardText(`
+    ELECTION COMMISSION OF INDIA
+    ABC9876543
+    Husband's Name: Vikram Singh
+    Age as on 01.01.2025: 32
+    Sex: Female
+  `);
+  assert.equal(onlyRelation.isVoterIdCard, true);
+  assert.equal(onlyRelation.fullName, '');
+
+  // Same-line two-column card + S/O relation suffix stripped
+  const twoCol = parser.parseAndClassifyVoterCardText(`
+    ELECTION COMMISSION OF INDIA
+    DEF4455667
+    Elector's Name: Arjun Deshmukh  Father's Name: Harish Deshmukh
+    S/O Harish Deshmukh
+    Male
+  `);
+  assert.equal(twoCol.fullName, 'Arjun Deshmukh');
+
+  // Verify PRD Section 6.2 & 6.3 messages & real score reporting
+  const vSwitch = await reqJson('/api/auth/demo-switch', { method: 'POST', body: { voterId: 'voter-1' } });
+  const vToken = vSwitch.data.token;
+  const vVec = makeVec(12, 128);
+  await reqJson('/api/biometric/enroll', {
+    method: 'POST',
+    token: vToken,
+    body: { consentGiven: true, templateVector: vVec, blinkCount: 2, motionScore: 0.03 }
+  });
+
+  const mismatch = await reqJson('/api/biometric/verify', {
+    method: 'POST',
+    token: vToken,
+    body: { electionId: 'elec-1', liveVector: makeVec(88, 128), blinkCount: 2, motionScore: 0.03, faceCount: 1, consentGiven: true }
+  });
+  assert.equal(mismatch.status, 403);
+  assert.equal(mismatch.data.outcome, 'failed');
+  assert.ok(mismatch.data.reason.includes('Face Mismatch Detected!'));
+
+  const okMatch = await reqJson('/api/biometric/verify', {
+    method: 'POST',
+    token: vToken,
+    body: { electionId: 'elec-1', liveVector: vVec, blinkCount: 2, motionScore: 0.03, faceCount: 1, consentGiven: true }
+  });
+  assert.equal(okMatch.status, 200);
+  assert.ok(okMatch.data.reason.includes('Face Verification Successful! Your identity has been verified.'));
+  assert.ok(okMatch.data.reason.includes('Face Match: 100%'));
+});

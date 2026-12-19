@@ -3273,33 +3273,59 @@ function extractDobFromText(raw) {
   }
   return "";
 }
+var RELATION_KEYWORD_RE = /(?:\b(?:father|fath[eo]r|fatner|husband|husb[ae]nd|mother|moth[eo]r|guardian|relation)['’]?s?\b|\b(?:s\s*\/\s*o|w\s*\/\s*o|d\s*\/\s*o|c\s*\/\s*o)\b|\b(?:son|wife|daughter|care)\s+of\b|पिता|पति|माता)/i;
 function cleanExtractedNameCandidate(candidate) {
-  return String(candidate || "").replace(/\s+(?:Father|Husband|Mother|Guardian|Age|Gender|Sex|DOB|Date\s+of\s+Birth|Male|Female).*$/i, "").replace(/[^A-Za-z\s.'-]/g, " ").replace(/\s+/g, " ").trim();
+  return String(candidate || "").replace(/\s+(?:Father|Fath[eo]r|Husband|Husb[ae]nd|Mother|Guardian|Relation|S\s*\/\s*O|W\s*\/\s*O|D\s*\/\s*O|C\s*\/\s*O|Son\s+of|Wife\s+of|Daughter\s+of|Age|Gender|Sex|DOB|Date\s+of\s+Birth|Male|Female).*$/i, "").replace(/[^A-Za-z\s.'-]/g, " ").replace(/\s+/g, " ").trim();
 }
 function extractNameFromText(raw) {
   const lines = String(raw || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const isRelationLine = (line) => /\b(?:father|husband|mother|guardian|relation)['’]?s?\b/i.test(line) && !/elector/i.test(line);
+  const relationNames = /* @__PURE__ */ new Set();
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (isRelationLine(line)) continue;
+    if (RELATION_KEYWORD_RE.test(line)) {
+      const relAfterLabel = line.replace(/^.*?(?:father|fath[eo]r|fatner|husband|husb[ae]nd|mother|moth[eo]r|guardian|relation)['’]?s?(?:\s*n[aeo]r?me)?\s*[:\-;.]*\s*/i, "");
+      const relClean = cleanExtractedNameCandidate(relAfterLabel);
+      if (relClean.length >= 3 && !/\belector\b/i.test(line)) {
+        relationNames.add(relClean.toLowerCase());
+      }
+      if (/[:\-;.]?\s*$/.test(line) && lines[i + 1]) {
+        const nextRelClean = cleanExtractedNameCandidate(lines[i + 1]);
+        if (nextRelClean.length >= 3) relationNames.add(nextRelClean.toLowerCase());
+      }
+    }
+  }
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (RELATION_KEYWORD_RE.test(line)) {
+      const relIdx = line.search(RELATION_KEYWORD_RE);
+      const beforeRel = relIdx > 0 ? line.slice(0, relIdx).trim() : "";
+      if (/(?:Elector'?s?\s*N[ae]me|Voter'?s?\s*N[ae]me|Full\s*N[ae]me|\bN[aeo]r?me)/i.test(beforeRel)) {
+        line = beforeRel;
+      } else {
+        continue;
+      }
+    }
+    if (i > 0 && RELATION_KEYWORD_RE.test(lines[i - 1]) && !/(?:N[aeo]r?me|Elector|Voter)/i.test(line)) {
+      continue;
+    }
     const colonMatch = line.match(
       /(?:Elector'?s?\s*N[ae]me|Voter'?s?\s*N[ae]me|Full\s*N[ae]me|\bN[aeo]r?me)\s*[:\-;.]+\s*([A-Za-z][A-Za-z\s.'-]{2,48})/i
     );
     if (colonMatch && colonMatch[1]) {
       const cleaned = cleanExtractedNameCandidate(colonMatch[1]);
-      if (cleaned.length >= 3) return cleaned;
+      if (cleaned.length >= 3 && !relationNames.has(cleaned.toLowerCase())) return cleaned;
     }
     const spaceMatch = line.match(
       /(?:Elector'?s?\s*N[ae]me|Voter'?s?\s*N[ae]me|\/\s*N[aeo]r?me)\s+([A-Za-z][A-Za-z\s.'-]{2,48})/i
     ) || line.match(/\bName\s{2,}([A-Za-z][A-Za-z\s.'-]{2,48})/i) || line.match(/\bName\s+([A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){1,3})/);
     if (spaceMatch && spaceMatch[1]) {
       const cleaned = cleanExtractedNameCandidate(spaceMatch[1]);
-      if (cleaned.length >= 3) return cleaned;
+      if (cleaned.length >= 3 && !relationNames.has(cleaned.toLowerCase())) return cleaned;
     }
     if (/(?:Elector'?s?\s*N[ae]me|Voter'?s?\s*N[ae]me|\/\s*N[aeo]r?me|\bName)\s*[:\-;.]?\s*$/i.test(line) && lines[i + 1]) {
-      if (!isRelationLine(lines[i + 1])) {
+      if (!RELATION_KEYWORD_RE.test(lines[i + 1])) {
         const nextCand = cleanExtractedNameCandidate(lines[i + 1]);
-        if (nextCand.length >= 3 && !/^(?:male|female|dob|date|gender|sex|father|husband|epic)$/i.test(nextCand)) {
+        if (nextCand.length >= 3 && !relationNames.has(nextCand.toLowerCase()) && !/^(?:male|female|dob|date|gender|sex|father|husband|mother|epic)$/i.test(nextCand)) {
           return nextCand;
         }
       }
@@ -3554,7 +3580,8 @@ async function extractVoterIdWithGemini(params) {
   const prompt = [
     "Extract all visible voter identity details from this uploaded Voter ID card image or document (including Indian Election Commission EPIC cards in English or regional languages).",
     "Carefully read the EPIC / Voter ID number printed on the card (typically 3 uppercase letters followed by 7 digits like ABC1234567, or legacy format XX/00/000/000000). Ignore any spaces between letters and digits.",
-    "Extract the Elector Name in English/Latin letters if shown (transliterate cleanly if only regional script appears), Date of Birth in YYYY-MM-DD format (only if exact date is printed; leave empty if only age/year appears), Gender (Male, Female, or Other), and any State, District, or Constituency name visible.",
+    "CRITICAL: Extract ONLY the Elector / Cardholder own Name into fullName. NEVER put Father's Name, Husband's Name, Mother's Name, Guardian's Name, or S/O / W/O / D/O (\u092A\u093F\u0924\u093E / \u092A\u0924\u093F \u0915\u093E \u0928\u093E\u092E) into fullName. If the cardholder own name is unclear or only a relation name is readable, leave fullName empty.",
+    "Extract Date of Birth in YYYY-MM-DD format only if exact date is printed (leave empty if only age/year appears), Gender (Male, Female, or Other), and any State, District, or Constituency name visible.",
     "Set isVoterIdCard to false if the image is a random photo, selfie, scenery, Aadhaar card, PAN card, driving licence, passport, or unrelated document."
   ].join(" ");
   try {
@@ -4095,13 +4122,14 @@ function registerBiometricRoutes(router) {
           enrolledCompatible && (voter.verification_status === "verified" || voter.face_review_status === "enrolled" || voter.face_review_status === "manual_approved")
         );
         const idCrossCheckPassed = !idCompatible || !enrolledCompatible || enrollmentAlreadyCleared || idSim >= 0.6;
-        similarity = Number((enrolledCompatible ? enrolledSim : idSim).toFixed(4));
+        similarity = Number((idCompatible && idSim >= threshold ? idSim : enrolledCompatible ? enrolledSim : idSim).toFixed(4));
+        const scorePct = Math.round(similarity * 100);
         if (!idCrossCheckPassed) {
           outcome = "failed";
-          reason = `Face Does Not Match the Registered Voter! Live capture did not align with uploaded Voter ID portrait (${(idSim * 100).toFixed(1)}%).`;
+          reason = `Face Mismatch Detected! The captured face does not match the registered Voter ID photograph. (Face Match: ${Math.round(idSim * 100)}%)`;
         } else if (similarity >= threshold) {
           outcome = "passed";
-          reason = `Liveness Verification Successful! Live face matched ${enrolledCompatible ? "enrolled & Voter ID" : "verified Voter ID"} reference (${(similarity * 100).toFixed(1)}% confidence) with 2/2 blink & motion liveness verified.`;
+          reason = `Face Verification Successful! Your identity has been verified. Face Match: ${scorePct}% \u2013 Verified Successfully. (Liveness Verification Successful!)`;
           if (!enrolledCompatible && idCompatible) {
             const nowEnrollIso = (/* @__PURE__ */ new Date()).toISOString();
             const retIso = new Date(Date.now() + 90 * 24 * 60 * 60 * 1e3).toISOString();
@@ -4120,7 +4148,7 @@ function registerBiometricRoutes(router) {
           reason = `Match confidence (${(similarity * 100).toFixed(1)}%) fell in the inconclusive review band. Please retry in better lighting or request Verification Officer manual review.`;
         } else {
           outcome = "failed";
-          reason = `Face Does Not Match the Registered Voter! (${(similarity * 100).toFixed(1)}% < ${(threshold * 100).toFixed(0)}% required threshold). Ballot access remains blocked.`;
+          reason = `Face Mismatch Detected! The captured face does not match the registered Voter ID photograph. (Face Match: ${scorePct}% < ${Math.round(threshold * 100)}% required).`;
         }
       }
     }

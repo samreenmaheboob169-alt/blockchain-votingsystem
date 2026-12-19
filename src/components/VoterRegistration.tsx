@@ -40,7 +40,7 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
     fullName: '',
     epicNumber: '',
     dob: '',
-    gender: 'Prefer not to say' as Gender,
+    gender: '' as unknown as Gender,
     email: '',
     mobile: '',
     state: defaultConstituency?.state || 'Maharashtra',
@@ -68,6 +68,7 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
   const [ocrError, setOcrError] = useState<string | null>(null);
 
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [validationPopup, setValidationPopup] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [result, setResult] = useState<{
     success: boolean;
@@ -239,61 +240,99 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  const scrollToField = (fieldKey: string) => {
+    window.setTimeout(() => {
+      const el = document.querySelector(`[data-field="${fieldKey}"]`) as HTMLElement | null;
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (typeof (el as any).focus === 'function') {
+          (el as any).focus({ preventScroll: true });
+        }
+      }
+    }, 60);
+  };
+
   const validate = (): boolean => {
     const newErrors: Record<string, string> = {};
 
-    if (!formData.fullName.trim() || formData.fullName.trim().length < 3) {
+    if (!formData.fullName.trim()) {
+      newErrors.fullName = 'This field is required';
+    } else if (formData.fullName.trim().length < 3) {
       newErrors.fullName = 'Full legal name must be at least 3 characters.';
     }
 
     const rawEpic = formData.epicNumber.trim().toUpperCase();
     const cleanEpic = rawEpic.includes('/') ? rawEpic.replace(/\s+/g, '') : rawEpic.replace(/[\s-]+/g, '');
     if (!cleanEpic) {
-      newErrors.epicNumber = 'Voter ID / EPIC number is required.';
+      newErrors.epicNumber = 'This field is required';
     } else if (!VALID_EPIC_REGEX.test(cleanEpic)) {
       newErrors.epicNumber =
         'Enter 3 letters + 7 digits (e.g., MHN4829102, DLH1940281, IND7849102) or legacy format XX/00/000/000000.';
     }
 
     if (!formData.dob) {
-      newErrors.dob = 'Date of birth is required.';
+      newErrors.dob = 'This field is required';
     }
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!formData.email.trim() || !emailRegex.test(formData.email.trim())) {
-      newErrors.email = 'Valid email address is required.';
-    }
-
-    if (!formData.mobile.trim() || formData.mobile.replace(/\D/g, '').length < 10) {
-      newErrors.mobile = 'Valid 10-digit mobile number is required.';
+    if (!String(formData.gender || '').trim()) {
+      newErrors.gender = 'This field is required';
     }
 
     if (!formData.state.trim()) {
-      newErrors.state = 'State is required.';
+      newErrors.state = 'This field is required';
     }
 
     if (!formData.district.trim()) {
-      newErrors.district = 'District is required.';
+      newErrors.district = 'This field is required';
     }
 
-    if (!formData.password || formData.password.length < 6) {
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!formData.email.trim()) {
+      newErrors.email = 'This field is required';
+    } else if (!emailRegex.test(formData.email.trim())) {
+      newErrors.email = 'Enter a valid email address.';
+    }
+
+    if (!formData.mobile.trim()) {
+      newErrors.mobile = 'This field is required';
+    } else if (formData.mobile.replace(/\D/g, '').length < 10) {
+      newErrors.mobile = 'Enter a valid 10-digit mobile number.';
+    }
+
+    if (!formData.password) {
+      newErrors.password = 'This field is required';
+    } else if (formData.password.length < 6) {
       newErrors.password = 'Password must be at least 6 characters.';
     }
 
-    if (formData.password !== formData.confirmPassword) {
+    if (!formData.confirmPassword) {
+      newErrors.confirmPassword = 'This field is required';
+    } else if (formData.password !== formData.confirmPassword) {
       newErrors.confirmPassword = 'Passwords do not match.';
     }
 
     if (!docFile || !docVerified) {
-      newErrors.document = 'Please upload and validate a clear Indian Voter ID card (JPG, JPEG, or PNG <= 5 MB) before continuing registration.';
+      newErrors.document = 'This field is required — upload and verify a clear Indian Voter ID card (JPG, JPEG, or PNG <= 5 MB).';
     }
 
     if (!formData.consentGiven) {
-      newErrors.consentGiven = 'You must provide informed consent for identity verification and document review.';
+      newErrors.consentGiven = 'This field is required — informed identity consent must be checked.';
     }
 
     setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
+    const orderedKeys = [
+      'fullName', 'epicNumber', 'dob', 'gender', 'state', 'district',
+      'email', 'mobile', 'password', 'confirmPassword', 'document', 'consentGiven'
+    ];
+    const firstMissing = orderedKeys.find(k => Boolean(newErrors[k]));
+    if (firstMissing) {
+      setValidationPopup('Registration Incomplete! Please fill in all mandatory fields before proceeding.');
+      scrollToField(firstMissing);
+      return false;
+    }
+
+    setValidationPopup(null);
+    return true;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -529,7 +568,7 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
 
       {/* Registration Form */}
       <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm dark:shadow-xl">
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} noValidate className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             {/* Full Name */}
             <div>
@@ -542,11 +581,12 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
                 )}
               </label>
               <input
+                data-field="fullName"
                 type="text"
                 placeholder="e.g. Vikramaditya Roy"
                 value={formData.fullName}
-                onChange={e => setFormData({ ...formData, fullName: e.target.value })}
-                className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+                onChange={e => { setFormData({ ...formData, fullName: e.target.value }); setErrors(prev => ({ ...prev, fullName: '' })); }}
+                className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none transition-colors ${errors.fullName ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
               />
               {errors.fullName && <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">{errors.fullName}</p>}
             </div>
@@ -565,11 +605,12 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
               </label>
               <div className="relative">
                 <input
+                  data-field="epicNumber"
                   type="text"
                   placeholder="e.g. MHN4829102 or DLH1940281"
                   value={formData.epicNumber}
-                  onChange={e => setFormData({ ...formData, epicNumber: e.target.value.toUpperCase() })}
-                  className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 font-mono uppercase focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+                  onChange={e => { setFormData({ ...formData, epicNumber: e.target.value.toUpperCase() }); setErrors(prev => ({ ...prev, epicNumber: '' })); }}
+                  className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 font-mono uppercase focus:outline-none transition-colors ${errors.epicNumber ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
                 />
                 <CreditCard className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5" />
               </div>
@@ -591,10 +632,11 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
               </label>
               <div className="relative">
                 <input
+                  data-field="dob"
                   type="date"
                   value={formData.dob}
-                  onChange={e => setFormData({ ...formData, dob: e.target.value })}
-                  className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+                  onChange={e => { setFormData({ ...formData, dob: e.target.value }); setErrors(prev => ({ ...prev, dob: '' })); }}
+                  className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none transition-colors ${errors.dob ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
                 />
                 <Calendar className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5 pointer-events-none" />
               </div>
@@ -615,10 +657,12 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
               </label>
               <div className="relative">
                 <select
+                  data-field="gender"
                   value={formData.gender}
-                  onChange={e => setFormData({ ...formData, gender: e.target.value as Gender })}
-                  className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+                  onChange={e => { setFormData({ ...formData, gender: e.target.value as Gender }); setErrors(prev => ({ ...prev, gender: '' })); }}
+                  className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none transition-colors ${errors.gender ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
                 >
+                  <option value="">-- Select Gender --</option>
                   <option value="Male">Male</option>
                   <option value="Female">Female</option>
                   <option value="Other">Other</option>
@@ -626,6 +670,7 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
                 </select>
                 <Users className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5 pointer-events-none" />
               </div>
+              {errors.gender && <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">{errors.gender}</p>}
             </div>
 
             {/* Electoral Constituency */}
@@ -655,10 +700,11 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
                 State / Union Territory *
               </label>
               <input
+                data-field="state"
                 type="text"
                 value={formData.state}
-                onChange={e => setFormData({ ...formData, state: e.target.value })}
-                className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+                onChange={e => { setFormData({ ...formData, state: e.target.value }); setErrors(prev => ({ ...prev, state: '' })); }}
+                className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none transition-colors ${errors.state ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
               />
               {errors.state && <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">{errors.state}</p>}
             </div>
@@ -669,10 +715,11 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
                 District *
               </label>
               <input
+                data-field="district"
                 type="text"
                 value={formData.district}
-                onChange={e => setFormData({ ...formData, district: e.target.value })}
-                className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+                onChange={e => { setFormData({ ...formData, district: e.target.value }); setErrors(prev => ({ ...prev, district: '' })); }}
+                className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none transition-colors ${errors.district ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
               />
               {errors.district && <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">{errors.district}</p>}
             </div>
@@ -684,11 +731,12 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
               </label>
               <div className="relative">
                 <input
+                  data-field="email"
                   type="email"
                   placeholder="voter@example.com"
                   value={formData.email}
-                  onChange={e => setFormData({ ...formData, email: e.target.value })}
-                  className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+                  onChange={e => { setFormData({ ...formData, email: e.target.value }); setErrors(prev => ({ ...prev, email: '' })); }}
+                  className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none transition-colors ${errors.email ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
                 />
                 <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5" />
               </div>
@@ -702,11 +750,12 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
               </label>
               <div className="relative">
                 <input
+                  data-field="mobile"
                   type="tel"
                   placeholder="+91 98765 43210"
                   value={formData.mobile}
-                  onChange={e => setFormData({ ...formData, mobile: e.target.value })}
-                  className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+                  onChange={e => { setFormData({ ...formData, mobile: e.target.value }); setErrors(prev => ({ ...prev, mobile: '' })); }}
+                  className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none transition-colors ${errors.mobile ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
                 />
                 <Phone className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5" />
               </div>
@@ -720,11 +769,12 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
               </label>
               <div className="relative">
                 <input
+                  data-field="password"
                   type="password"
                   placeholder="Min 6 characters"
                   value={formData.password}
-                  onChange={e => setFormData({ ...formData, password: e.target.value })}
-                  className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+                  onChange={e => { setFormData({ ...formData, password: e.target.value }); setErrors(prev => ({ ...prev, password: '' })); }}
+                  className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none transition-colors ${errors.password ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
                 />
                 <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5" />
               </div>
@@ -738,11 +788,12 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
               </label>
               <div className="relative">
                 <input
+                  data-field="confirmPassword"
                   type="password"
                   placeholder="Re-enter password"
                   value={formData.confirmPassword}
-                  onChange={e => setFormData({ ...formData, confirmPassword: e.target.value })}
-                  className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 transition-colors"
+                  onChange={e => { setFormData({ ...formData, confirmPassword: e.target.value }); setErrors(prev => ({ ...prev, confirmPassword: '' })); }}
+                  className={`w-full bg-white dark:bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none transition-colors ${errors.confirmPassword ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' : 'border-slate-300 dark:border-slate-800 focus:border-blue-600 dark:focus:border-blue-500'}`}
                 />
                 <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-2.5" />
               </div>
@@ -751,7 +802,7 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
           </div>
 
           {/* Voter ID Document Upload & Real OCR Inspection */}
-          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+          <div data-field="document" className={`p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border space-y-3 ${errors.document ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-slate-200 dark:border-slate-800'}`}>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <ScanLine className="w-4 h-4 text-blue-700 dark:text-blue-400" />
@@ -931,12 +982,12 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
           </div>
 
           {/* Informed Consent Checkbox */}
-          <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-500/30">
+          <div data-field="consentGiven" className={`p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border ${errors.consentGiven ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-blue-200 dark:border-blue-500/30'}`}>
             <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-700 dark:text-slate-300">
               <input
                 type="checkbox"
                 checked={formData.consentGiven}
-                onChange={e => setFormData({ ...formData, consentGiven: e.target.checked })}
+                onChange={e => { setFormData({ ...formData, consentGiven: e.target.checked }); setErrors(prev => ({ ...prev, consentGiven: '' })); }}
                 className="mt-0.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
               />
               <span>
@@ -985,6 +1036,32 @@ export const VoterRegistration: React.FC<VoterRegistrationProps> = ({ setCurrent
           elections={ElectraChainStore.getElections()}
         />
       </div>
+
+      {/* Incomplete Mandatory Fields Popup Modal */}
+      {validationPopup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-slate-950/80 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 border-2 border-rose-500 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Mandatory Fields Missing</h3>
+                <p className="text-xs text-rose-700 dark:text-rose-300 font-semibold mt-0.5">
+                  {validationPopup}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setValidationPopup(null)}
+              className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs"
+            >
+              Review Highlighted Fields
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Result Modal */}
       {result && (

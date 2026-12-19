@@ -1,4 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
+import os from 'node:os';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   extractEpicFromText,
@@ -105,7 +107,7 @@ export async function extractVoterIdLocalWithTesseract(params: {
   let worker: any = null;
   try {
     const Tesseract = require('tesseract.js');
-    worker = await Tesseract.createWorker('eng');
+    worker = await Tesseract.createWorker('eng', 1, { cachePath: path.join(os.tmpdir(), 'electrachain-tess-cache') });
 
     // Pass 1: Default Auto Segmentation (PSM 3)
     const rAuto = await worker.recognize(params.buffer);

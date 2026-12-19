@@ -3,34 +3,10 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { initializeDatabase } from './server/db.ts';
-import { createApiRouter } from './server/routes.ts';
+import { createExpressApp } from './server/app.ts';
 import { startBackgroundWorker, stopBackgroundWorker } from './server/worker.ts';
 
-export function createExpressApp() {
-  initializeDatabase();
-
-  const app = express();
-  app.set('trust proxy', 1);
-
-  // Baseline security headers protecting against MIME sniffing, clickjacking, and referrer leaks
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=()');
-    next();
-  });
-
-  // Health check endpoint for Cloud Run readiness/liveness probes
-  app.get('/healthz', (_req, res) => {
-    res.status(200).json({ ok: true });
-  });
-
-  // Mount real backend API routes
-  app.use('/api', createApiRouter());
-  return app;
-}
+export { createExpressApp };
 
 async function startServer() {
   const app = createExpressApp();

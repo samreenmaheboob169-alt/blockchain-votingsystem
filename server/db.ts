@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -19,7 +20,12 @@ import {
   resolveConfinedPath
 } from './security.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'server_data');
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NOW_REGION
+);
+const DATA_DIR = IS_SERVERLESS
+  ? path.join(os.tmpdir(), 'electrachain_data')
+  : path.resolve(process.cwd(), 'server_data');
 export const PRIVATE_DOCS_DIR = process.env.ELECTRACHAIN_DOCS_DIR
   ? path.resolve(process.env.ELECTRACHAIN_DOCS_DIR)
   : path.resolve(DATA_DIR, 'private_docs');
